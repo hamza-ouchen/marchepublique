@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import uuid
 from pathlib import Path
@@ -18,6 +19,7 @@ import db_cps
 from app.tools.storage import sign_download
 
 from canaux_locaux import trace  # noqa: E402
+from opportunity_actions import build_actions
 
 routeur = APIRouter(prefix="/api")
 _bearer = HTTPBearer(auto_error=False)
@@ -78,7 +80,7 @@ def _jour() -> str:
 
 def _secteur_ui(valeur: str | None) -> str:
     v = (valeur or "").lower()
-    if any(x in v for x in ("informatique", "numérique", "digital", "logiciel", "cyber")):
+    if v == "it" or any(x in v for x in ("informatique", "numérique", "digital", "logiciel", "cyber")):
         return "it"
     if any(x in v for x in ("travaux", "construction", "bâtiment", "génie civil")):
         return "btp"
@@ -97,6 +99,11 @@ def _statut_ui(valeur: str | None) -> str:
 def _recommandations(row: dict[str, Any], controles: dict[str, Any],
                      risques: list[str]) -> list[str]:
     """Recommandations opérationnelles, sans inventer de risque documentaire."""
+    if row.get("offer_type") == "bon_de_commande":
+        return [
+            "Comparer les caractéristiques minimales de l’avis à la fiche fabricant.",
+            "Vérifier la disponibilité, le délai de livraison et les justificatifs demandés avant de chiffrer.",
+        ]
     recommandations: list[str] = []
     score = int(row.get("match_total") or 0)
     verdict = (row.get("verdict") or "A_ETUDIER").upper()
@@ -162,6 +169,14 @@ def _opportunite(row: dict[str, Any]) -> dict[str, Any]:
     raisons = [j.get("constat") for j in justifs
                if isinstance(j, dict) and j.get("constat")][:3]
     risques = _objet(row.get("risques_a_verifier"), []) or []
+    if row.get("offer_type") == "bon_de_commande":
+        risques = [
+            risk for risk in risques
+            if not any(term in str(risk).casefold() for term in (
+                "conducteur de travaux", "caution", "budget estimatif", "montant estimatif",
+                "attestation de capacité", "cps",
+            ))
+        ]
     reference = row["reference"]
     reference_officielle = row.get("reference_officielle") or reference
     opportunity_type = {
@@ -271,6 +286,18 @@ def dashboard(company_id: str | None = None, date: str | None = None,
         (company_id, date),
     )
     digest = _objet(digests[0].get("contenu_fr"), {}) if digests else {}
+    if isinstance(digest, dict) and isinstance(digest.get("top_matchs"), list):
+        active_refs = {r["reference"] for r in rows}
+        top = [item for item in digest["top_matchs"]
+               if isinstance(item, dict) and item.get("reference") in active_refs]
+        digest = {
+            **digest,
+            "top_matchs": top,
+            "verdicts": {
+                key: sum(item.get("verdict") == label for item in top)
+                for key, label in (("go", "GO"), ("a_etudier", "A_ETUDIER"), ("no_go", "NO_GO"))
+            },
+        }
     stats = {
         "total": len(rows),
         "go": sum(1 for r in rows if r.get("verdict") == "GO"),
@@ -340,6 +367,8 @@ def _detail_opportunite(reference: str, scope: str | None) -> dict[str, Any]:
           ON f.company_id = s.company_id AND f.reference = s.reference
         WHERE s.reference = %s
           AND t.statut = 'ouvert'
+          AND t.date_remise >= (now() AT TIME ZONE 'Africa/Casablanca')::date
+          AND (t.heure_remise IS NULL OR t.date_remise + t.heure_remise > now() AT TIME ZONE 'Africa/Casablanca')
           AND EXISTS (
             SELECT 1 FROM tender_documents d
             WHERE d.reference = t.reference AND (
@@ -361,6 +390,14 @@ def _detail_opportunite(reference: str, scope: str | None) -> dict[str, Any]:
     row = rows[0]
     company_id = scope or str(row["company_id"])
     opportunite = _opportunite(row)
+    factors = list(opportunite["breakdown"].values())
+    score_components = sum(value for value in factors if isinstance(value, (int, float)))
+    score = opportunite["match_score"]
+    score_note = None
+    if all(isinstance(value, (int, float)) for value in factors) and score_components > score:
+        score_note = f"Les facteurs totalisent {score_components} points. Le score retenu après ajustement est {score}/100."
+    elif score_components < score:
+        score_note = "Le détail du calcul enregistré est incomplet. Le total doit être confirmé au prochain calcul."
     entreprise = db_cps.query(
         "SELECT nom FROM company_matching_profiles WHERE company_id = %s", (company_id,)
     )
@@ -398,6 +435,8 @@ def _detail_opportunite(reference: str, scope: str | None) -> dict[str, Any]:
             "advice": opportunite["advice"],
             "points_to_verify": points,
             "evidence": justifications,
+            "actions": build_actions(opportunite, sections, _objet(row.get("controles"), {})),
+            "score_note": score_note,
         },
         "documents": [{
             "filename": d.get("filename") or "Document du dossier",
@@ -459,59 +498,53 @@ def _pdf_report(detail: dict[str, Any]) -> bytes:
     o = detail["opportunity"]
     a = detail["analysis"]
     ecrire("SOU9NA", 20, True, vert, 26)
-    ecrire("Rapport d'analyse d'opportunite", 13, True, encre, 20)
-    ecrire(f"Entreprise : {detail['company']['nom']}  |  Genere le {detail['date']}",
+    ecrire("Rapport d’analyse d’opportunité", 13, True, encre, 20)
+    ecrire(f"Entreprise : {detail['company']['nom']}  |  Généré le {detail['date']}",
            9, False, gris, 22)
 
-    titre("1. Resume executif")
-    ecrire(o["title"]["fr"], 11, True, encre, 17)
-    ecrire(f"Reference : {o['source_ref']}  |  Organisme : {o['buyer']['fr']}", 9, False, gris)
-    ecrire(f"Score : {o['match_score']}/100  |  Verdict : {o['verdict'].upper()}  |  Confiance : {o['confidence']}",
-           10, True, vert if o["verdict"] == "go" else encre)
-    ecrire(f"Montant estimatif : {o['amount'] or 'non renseigne'} MAD  |  Caution : {o['guarantee'] or 'non renseignee'} MAD",
-           9, False, gris)
-    ecrire(f"Date de remise : {o['deadline']} {o.get('deadline_time') or ''}", 9, False, gris, 18)
+    titre("Synthèse de l’opportunité")
+    ecrire(o["title"]["fr"], 12, True, encre, 17)
+    ecrire(f"{o['source_ref']}  |  {o['buyer']['fr']}", 9, False, gris)
+    labels = {"go": "GO", "study": "À étudier", "nogo": "NO-GO"}
+    ecrire(f"Match {o['match_score']}/100  |  {labels[o['verdict']]}  |  Confiance {o['confidence']}",
+           11, True, vert if o["verdict"] == "go" else encre, 18)
+    if a.get("score_note"):
+        ecrire(a["score_note"], 9, False, gris, 13)
+    deadline = " à ".join(filter(None, (o["deadline"], o.get("deadline_time"))))
+    ecrire(f"Remise : {deadline or 'à confirmer'}", 10, True, encre, 16)
+    amounts = ("Budget", o["amount"]), ("Caution", o["guarantee"])
+    ecrire("  |  ".join(f"{label} : {amount:,.0f} MAD" if amount is not None
+                      else f"{label} : à confirmer" for label, amount in amounts), 9, False, gris)
+    source = o.get("url")
+    if source and source.startswith(("https://", "http://")):
+        label = "Ouvrir l’annonce sur le portail officiel"
+        pdf.linkURL(source, (45, y - 2, 45 + pdf.stringWidth(label, "Helvetica-Bold", 9), y + 10))
+        ecrire(label, 9, True, vert, 17)
 
-    titre("2. Lecture Sou9na")
-    ecrire(a["summary"], 10, False, encre, 16)
+    titre("Plan d’action")
+    for item in a["actions"]:
+        if y < 130:
+            pdf.showPage()
+            y = 800
+        badge = {"published": "Publié", "document": "Extrait de la pièce", "verify": "À vérifier"}[item["status"]]
+        ecrire(f"{badge} · {item['title']}", 10, True, encre)
+        ecrire(item["action"], 9, False, encre)
+        excerpt = item.get("excerpt")
+        if excerpt and not re.search(r"[\u0600-\u06ff]", excerpt):
+            ecrire(excerpt, 8, False, gris, 11)
+        ref = item["source"]
+        parts = [ref.get("filename") or ref.get("reference"), ref.get("article"),
+                 f"p. {ref['pages']}" if ref.get("pages") else None]
+        ecrire("Source : " + " · ".join(str(part) for part in parts if part), 8, False, gris, 18)
 
-    titre("3. Points a verifier dans le dossier officiel")
-    ecrire("Ces elements sont des actions de verification, pas des penalites affirmtees par Sou9na.",
-           9, False, gris, 13)
     if a["points_to_verify"]:
-        for i, point in enumerate(a["points_to_verify"], 1):
-            ecrire(f"{i}. {point}", 9, False, encre, 13)
-    else:
-        ecrire("Aucun point bloquant identifie dans les pieces analysees.", 9, False, gris)
-
-    titre("4. Recommandations")
-    for i, rec in enumerate(a["recommendations"], 1):
-        ecrire(f"{i}. {rec}", 9, False, encre, 14)
-
-    titre("5. Conseil pratique")
-    ecrire(a["advice"], 10, False, encre, 16)
-
-    titre("6. Justifications et preuves")
-    for item in a["evidence"][:10]:
-        if isinstance(item, dict):
-            ecrire(f"- {item.get('constat', '')} ({item.get('reference', '')})", 9, False, encre, 13)
-        else:
-            ecrire(f"- {item}", 9, False, encre, 13)
-
-    titre("7. Documents et sections exploites")
-    for doc in detail["documents"][:8]:
-        ecrire(f"- {doc['filename']} ({doc['doc_type']}, {doc['char_count']} caracteres, {doc['sections']} sections)",
-               9, False, encre, 13)
-    for sec in detail["sections"][:12]:
-        titre_sec = f"  {sec['numero']} {sec['titre']}".strip()
-        ecrire(titre_sec or "  Section", 9, True, gris, 12)
-        if sec["texte"]:
-            ecrire(sec["texte"], 8, False, gris, 11)
-
-    titre("8. Source officielle")
-    ecrire(o.get("url") or "Lien disponible dans le tableau de bord Sou9na.", 9, False, encre)
-    ecrire("Rapport genere uniquement a partir des offres documentees (extracted/ready ou CPS sections).",
-           8, False, gris)
+        titre("Vérifications complémentaires")
+        for point in dict.fromkeys(a["points_to_verify"]):
+            ecrire(f"- {point}", 9, False, encre)
+    if detail["documents"]:
+        titre("Pièces exploitées")
+        for doc in detail["documents"]:
+            ecrire(f"{doc['filename']} · {doc['doc_type'] or 'document'}", 9, False, gris)
     pdf.save()
     return buf.getvalue()
 

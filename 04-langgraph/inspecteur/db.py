@@ -284,27 +284,30 @@ def offer_type_from_reference(reference: str, source_url: str | None = None) -> 
 def upsert_offer(*, reference: str, organisme: str, objet: str, secteur: str,
                   region: str, montant_mad: float | None, date_remise: Any,
                   statut: str, source_url: str, date_collecte: Any,
-                  offer_type: str | None = None) -> None:
+                  offer_type: str | None = None, heure_remise: str | None = None) -> None:
     """Upsert idempotent d'une offre du listing portail."""
     nature = offer_type or offer_type_from_reference(reference, source_url)
     execute(
         """
         INSERT INTO tenders (reference, organisme, objet, secteur, region,
                              montant_mad, caution_mad, lots, qualifications_exigees,
-                             delai_jours, date_publication, date_remise, date_collecte,
+                             delai_jours, date_publication, date_remise, heure_remise, date_collecte,
                              statut, source, source_url, offer_type, cree_le, mis_a_jour_le)
-        VALUES (%s,%s,%s,%s,%s,%s,NULL,%s,%s,0,NULL,%s,%s,%s,'portail',%s,%s,now(),NULL)
+        VALUES (%s,%s,%s,%s,%s,%s,NULL,%s,%s,0,NULL,%s,%s,%s,%s,'portail',%s,%s,now(),NULL)
         ON CONFLICT (reference) DO UPDATE SET
             organisme=EXCLUDED.organisme, objet=EXCLUDED.objet,
             secteur=EXCLUDED.secteur, region=EXCLUDED.region,
             montant_mad=EXCLUDED.montant_mad,
             date_remise=EXCLUDED.date_remise, date_collecte=EXCLUDED.date_collecte,
+            heure_remise=COALESCE(EXCLUDED.heure_remise,
+                CASE WHEN tenders.date_remise = EXCLUDED.date_remise THEN tenders.heure_remise END),
             statut=EXCLUDED.statut, source_url=EXCLUDED.source_url,
             offer_type=EXCLUDED.offer_type,
             mis_a_jour_le=now()
+        WHERE NOT (COALESCE(tenders.extraction, '{}'::jsonb) ? 'portal_notice_type')
         """,
         (reference, organisme, objet, secteur, region, montant_mad,
-         [], [], date_remise, date_collecte, statut, source_url, nature),
+         [], [], date_remise, heure_remise, date_collecte, statut, source_url, nature),
     )
 
 
@@ -316,25 +319,53 @@ def delete_offer(reference: str) -> None:
     execute("DELETE FROM tenders WHERE reference = %s", (reference,))
 
 
-def tenders_missing_deadline(limit: int = 100000) -> list[dict[str, Any]]:
-    """Offres ouvertes sans deadline connue (statut réel à vérifier)."""
+def tenders_for_status_check(limit: int) -> list[dict[str, Any]]:
+    """Prioritise suspicious existing records before filling missing deadlines."""
     return query(
         """
-        SELECT reference, source_url FROM tenders
-        WHERE statut = 'ouvert' AND date_remise IS NULL
-          AND source_url LIKE '%%refConsultation=%%'
-        ORDER BY cree_le DESC LIMIT %s
+        SELECT t.reference, t.source_url FROM tenders t
+        WHERE t.statut = 'ouvert' AND t.source_url ILIKE '%%refConsultation=%%'
+          AND (
+            t.date_remise IS NULL
+            OR EXISTS (
+                SELECT 1 FROM tender_documents d
+                WHERE d.reference = t.reference AND (
+                    d.doc_type = 'PV'
+                    OR left(d.extracted_text, 1200) ~*
+                       '(r[eé]sultats?[[:space:]]+d[eé]finitifs?|extrait[[:space:]]+du[[:space:]]+proc[eè]s[[:space:]-]+verbal)'
+                )
+            )
+          )
+        ORDER BY (t.date_remise IS NOT NULL) DESC, t.cree_le DESC
+        LIMIT %s
         """,
         (limit,),
     )
 
 
-def set_tender_deadline(reference: str, deadline: Any) -> None:
-    """Deadline réelle lue sur la page de détail (offre ouverte)."""
+def set_tender_deadline(reference: str, deadline: Any, clock: str | None = None) -> None:
+    """Store the deadline confirmed by the detail page for an open record."""
     execute(
-        "UPDATE tenders SET date_remise = %s, statut = 'ouvert', "
-        "mis_a_jour_le = now() WHERE reference = %s",
-        (deadline, reference),
+        "UPDATE tenders SET date_remise = %s, heure_remise = %s, "
+        "mis_a_jour_le = now() WHERE reference = %s AND statut = 'ouvert'",
+        (deadline, clock, reference),
+    )
+
+
+def close_portal_notice(reference: str, source_url: str, kind: str | None = None) -> None:
+    """Close the specific portal record while preserving documents and history."""
+    execute(
+        """
+        UPDATE tenders SET statut = 'clos',
+            date_remise = CASE WHEN %s::text IS NULL THEN date_remise END,
+            heure_remise = CASE WHEN %s::text IS NULL THEN heure_remise END,
+            extraction = CASE WHEN %s::text IS NULL THEN extraction
+                ELSE COALESCE(extraction, '{}'::jsonb)
+                    || jsonb_build_object('portal_notice_type', %s::text) END,
+            mis_a_jour_le = now()
+        WHERE reference = %s AND source_url = %s AND statut = 'ouvert'
+        """,
+        (kind, kind, kind, kind, reference, source_url),
     )
 
 

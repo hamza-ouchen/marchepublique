@@ -32,6 +32,8 @@ charger_env()
 
 import cps_ingest  # noqa: E402
 import db_cps  # noqa: E402
+from zoneinfo import ZoneInfo
+
 import requests  # noqa: E402
 from enrich_tender_documents import _APPLY_FIELDS  # noqa: E402
 from inspecteur import config  # noqa: E402
@@ -198,6 +200,13 @@ def process_candidate(candidate: dict) -> dict:
         response = session.get(detail_url, timeout=config.REQUEST_TIMEOUT_S)
         if response.status_code != 200:
             raise cps_dce.DceError(f"detail http {response.status_code}")
+
+        from inspecteur.offers_status import reconcile_details
+
+        today = datetime.now(ZoneInfo("Africa/Casablanca")).date()
+        status, _ = reconcile_details(ref, detail_url, response.text, today)
+        if status != "ouvert":
+            return out
 
         zip_bytes = None
         match = cps_dce._DCE_LINK_RE.search(response.text)

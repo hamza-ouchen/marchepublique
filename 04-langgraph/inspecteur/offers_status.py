@@ -1,21 +1,7 @@
-# =====================================================================
-# Statut RÉEL des consultations depuis leur page de détail portail.
-#
-# Le portail garde en ligne les consultations terminées : la liste ne
-# permet pas de distinguer « en cours » / « clôturée » (la date affichée
-# est une fin d'affichage). SEULE la page de détail fait foi :
-#   • « Date et heure limite de remise des plis : <date> » -> offre
-#     OUVERTE : date_remise mise à jour (offre supprimée si déjà passée) ;
-#   • label sans valeur / absent -> consultation TERMINÉE : SUPPRESSION
-#     (scores/verdicts d'abord — FK sans cascade — puis documents en
-#     cascade via tender_documents).
-#
-# Idempotent : ne traite que les offres ouvertes à date_remise NULL ; une
-# erreur HTTP laisse la ligne intacte (retraitée au prochain cycle).
-# =====================================================================
+"""Reconcile consultation status from the official portal detail page."""
+
 from __future__ import annotations
 
-import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date
@@ -24,17 +10,8 @@ from typing import Any
 import requests
 
 from . import config, db
+from .portal_notice import bid_deadline, historical_notice
 
-_DEADLINE_BLOCK_RE = re.compile(
-    r"Date\s+et\s+heure\s+limite\s+de\s+remise\s+des\s+plis\s*:?", re.I)
-_DATE_VALUE_RE = re.compile(
-    r"(?:Lun|Mar|Mer|Jeu|Ven|Sam|Dim)\s+(\d{1,2})\s+"
-    r"([A-Za-zÀ-ÿ]{3,5})\.?\s+(\d{4})\s+(\d{1,2}:\d{2})")
-MONTHS_FR = {
-    "janv": 1, "fevr": 2, "févr": 2, "mars": 3, "avr": 4, "mai": 5, "juin": 6,
-    "juil": 7, "aout": 8, "août": 8, "sept": 9, "oct": 10, "nov": 11, "dec": 12,
-    "déc": 12,
-}
 _tls: dict[str, Any] = {}
 
 
@@ -47,24 +24,8 @@ def _session() -> requests.Session:
 
 
 def parse_deadline_value(detail_html: str) -> date | None:
-    """Date limite réelle si présente, sinon None (consultation terminée)."""
-    text = re.sub(r"<[^>]+>", " ", detail_html)
-    text = re.sub(r"\s+", " ", text)
-    m = _DEADLINE_BLOCK_RE.search(text)
-    if not m:
-        return None
-    dm = _DATE_VALUE_RE.search(text[m.end():m.end() + 80])
-    if not dm:
-        return None
-    key = dm.group(2).lower()[:4]
-    key = re.sub(r"[^a-z]", "", key)
-    month = MONTHS_FR.get(key)
-    if not month:
-        return None
-    try:
-        return date(int(dm.group(3)), month, int(dm.group(1)))
-    except ValueError:
-        return None
+    """Deadline confirmed on the official consultation notice."""
+    return bid_deadline(detail_html)[0]
 
 
 def refresh_one(tender: dict[str, Any], today: date) -> dict[str, Any]:
@@ -79,26 +40,35 @@ def refresh_one(tender: dict[str, Any], today: date) -> dict[str, Any]:
         return {"reference": ref, "status": "error", "reason": str(exc)[:100]}
     if r.status_code != 200:
         return {"reference": ref, "status": "error", "reason": f"http {r.status_code}"}
-    dl = parse_deadline_value(r.text)
-    if dl is None or dl < today:
-        if config.DELETE_FINISHED_OFFERS:
-            db.delete_offer(ref)
-            return {"reference": ref, "status": "deleted",
-                    "reason": None if dl is None else f"deadline passee {dl}"}
-        return {"reference": ref, "status": "dead_kept", "reason": str(dl)}
-    db.set_tender_deadline(ref, dl)
-    return {"reference": ref, "status": "ouvert", "deadline": str(dl)}
+    status, deadline = reconcile_details(ref, url, r.text, today)
+    return {"reference": ref, "status": status, "deadline": str(deadline) if deadline else None}
+
+
+def reconcile_details(reference: str, source_url: str, markup: str, today: date) -> tuple[str, date | None]:
+    """Apply only a confirmed archive type or a confirmed submission date."""
+    kind = historical_notice(markup)
+    if kind:
+        db.close_portal_notice(reference, source_url, kind)
+        return "archived", None
+    deadline, clock = bid_deadline(markup)
+    if not deadline:
+        return "unverified", None
+    db.set_tender_deadline(reference, deadline, clock)
+    if deadline < today:
+        db.close_portal_notice(reference, source_url)
+        return "closed", deadline
+    return "ouvert", deadline
 
 
 def refresh(minutes: float | None = None, workers: int | None = None,
             limit: int = 100000) -> dict[str, int]:
-    """Rafraîchit toutes les offres ouvertes à date_remise NULL."""
+    """Vérifie les offres sans échéance et celles susceptibles d’être archivées."""
     minutes = minutes if minutes is not None else config.AUDIT_MINUTES
     workers = workers or config.AUDIT_WORKERS
     today = date.today()
-    tenders = db.tenders_missing_deadline(limit)
+    tenders = db.tenders_for_status_check(limit)
     print(f"[status] {len(tenders)} offre(s) à rafraîchir", flush=True)
-    stats: dict[str, int] = {"ouvert": 0, "deleted": 0, "error": 0, "skipped": 0}
+    stats: dict[str, int] = {"ouvert": 0, "closed": 0, "archived": 0, "unverified": 0, "error": 0, "skipped": 0}
     t0 = time.monotonic()
     batch = max(workers * 4, 16)
     for i in range(0, len(tenders), batch):

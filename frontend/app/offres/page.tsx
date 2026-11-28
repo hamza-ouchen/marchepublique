@@ -123,13 +123,16 @@ export default function OfferDetailPage() {
                 <span className="block font-display text-3xl font-bold text-greenbrand">{o.match_score}</span>
                 <span className="text-[9px] uppercase font-bold text-muted">Match /100</span>
               </div>
-              <span className={`px-3 py-1 rounded font-bold text-xs ${verdictCls}`}>{verdictLabel}</span>
+              <div className="flex flex-col items-start gap-1.5">
+                <span className={`px-3 py-1 rounded font-bold text-xs ${verdictCls}`}>{verdictLabel}</span>
+                <span className="text-xs text-muted">Confiance {o.confidence === "eleve" ? "élevée" : o.confidence === "moyen" ? "moyenne" : "faible"}</span>
+              </div>
             </div>
           </div>
 
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-6">
             {[
-              ["Échéance", fmtDate(o.deadline)],
+              ["Échéance", [fmtDate(o.deadline), o.deadline_time].filter(Boolean).join(" · ")],
               ["Localisation", o.city],
               ["Montant", fmtMoney(o.amount)],
               ["Caution", fmtMoney(o.guarantee)],
@@ -140,39 +143,46 @@ export default function OfferDetailPage() {
               </div>
             ))}
           </div>
+          {a.score_note && <p className="mt-3 text-xs leading-relaxed text-muted">{a.score_note}</p>}
         </section>
 
-        <section className="bg-white border border-line rounded-2xl p-6 space-y-2">
-          <h2 className="font-display text-lg font-bold">Résumé exécutif</h2>
-          <p className="text-sm text-ink leading-relaxed">{a.summary}</p>
-          <p className="text-[11px] text-muted">
-            Analyse calculée à partir des seules offres disposant de documents ou de sections CPS.
-          </p>
+        <section className="rounded-2xl border border-line bg-white p-6 shadow-sm">
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+            <h2 className="font-display text-xl font-bold">Plan d’action</h2>
+            {o.url && (
+              <a href={o.url} target="_blank" rel="noreferrer"
+                className="rounded-lg border border-greenbrand/30 px-3 py-2 text-xs font-semibold text-greenbrand hover:bg-greenbg">
+                Consulter l’avis officiel ↗
+              </a>
+            )}
+          </div>
+          {a.actions?.length ? (
+            <ul className="grid gap-3 md:grid-cols-2">
+              {a.actions.map((item) => {
+                const label = { published: "Publié", document: "Extrait de la pièce", verify: "À vérifier" }[item.status];
+                const source = [item.source.filename || item.source.reference, item.source.article,
+                  item.source.pages ? "p. " + item.source.pages : null].filter(Boolean).join(" · ");
+                return (
+                  <li key={item.title} className="space-y-2 rounded-xl border border-line bg-paper/50 p-4">
+                    <span className={item.status === "verify" ? "text-xs font-semibold text-amberbrand" : "text-xs font-semibold text-greenbrand"}>
+                      {label}
+                    </span>
+                    <h3 className="font-semibold text-ink">{item.title}</h3>
+                    <p className="text-sm leading-relaxed text-ink">{item.action}</p>
+                    {item.excerpt && <blockquote dir="auto" className="border-s-2 border-line ps-3 text-xs leading-relaxed text-muted">{item.excerpt}</blockquote>}
+                    <p className="break-words text-xs text-muted">
+                      {item.source.url ? <a href={item.source.url} target="_blank" rel="noreferrer" className="underline underline-offset-2">{source} ↗</a> : source}
+                    </p>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <ul className="list-disc space-y-2 ps-5 text-sm text-ink">
+              {a.recommendations.map((rec) => <li key={rec}>{rec}</li>)}
+            </ul>
+          )}
         </section>
-
-        <div className="grid lg:grid-cols-2 gap-6">
-          <section className="bg-white border border-line rounded-2xl p-6 space-y-3">
-            <h2 className="font-display text-lg font-bold">Recommandations</h2>
-            <ol className="space-y-2">
-              {a.recommendations.map((rec, i) => (
-                <li key={i} className="flex gap-3 text-xs text-ink">
-                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-greenbrand/10 text-[10px] font-bold text-greenbrand">
-                    {i + 1}
-                  </span>
-                  <span className="leading-relaxed">{rec}</span>
-                </li>
-              ))}
-            </ol>
-          </section>
-
-          <section className="bg-white border border-line rounded-2xl p-6 space-y-3">
-            <h2 className="font-display text-lg font-bold">Conseil Sou9na</h2>
-            <p className="text-xs text-ink leading-relaxed">{a.advice}</p>
-            <div className="bg-greenbg/60 border border-greenbrand/20 rounded p-3 text-[11px] text-muted">
-              Ce conseil est indicatif. Il ne remplace pas la lecture du dossier de consultation officiel.
-            </div>
-          </section>
-        </div>
 
         <section className="bg-white border border-line rounded-2xl p-6 space-y-3">
           <h2 className="font-display text-lg font-bold">Points à vérifier dans le dossier officiel</h2>
@@ -251,7 +261,7 @@ export default function OfferDetailPage() {
 
         {o.url && (
           <section className="bg-white border border-line rounded-2xl p-6">
-            <h2 className="font-display text-lg font-bold mb-2">Source officielle</h2>
+            <h2 className="font-display text-lg font-bold mb-2">Annonce et dossier d’origine</h2>
             <a href={o.url} target="_blank" rel="noreferrer" className="text-greenbrand underline text-xs">
               Ouvrir l&apos;avis sur le portail officiel ↗
             </a>

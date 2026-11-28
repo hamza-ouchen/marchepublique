@@ -43,7 +43,7 @@ def _details(record):
     try:
         deadline = datetime.strptime(official_deadline, "%d/%m/%Y %H:%M")
     except ValueError:
-        pass
+        return None
     if deadline <= datetime.now(ZoneInfo("Africa/Casablanca")).replace(tzinfo=None):
         return None
     buyer = fields.get("acheteur public")

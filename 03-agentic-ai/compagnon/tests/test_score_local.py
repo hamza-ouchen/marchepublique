@@ -49,3 +49,20 @@ def test_full_evidence_allows_high_match():
     resultat = score_local.score(tender, COMPAGNIE)
     assert resultat["match_total"] > 72
     assert resultat["composantes"]["confiance"] == "eleve"
+
+
+def test_digital_equipment_and_aerial_survey_are_not_it_maintenance():
+    assert score_local.score(
+        dict(TENDER, secteur="fournitures",
+             objet="Caméra numérique pour prises de vues photographiques et vidéographiques sous-marines"),
+        COMPAGNIE,
+    ) is None
+    assert score_local.score(
+        dict(TENDER, secteur="informatique",
+             objet="Prises de vues aériennes numériques et plans photogrammétriques"),
+        COMPAGNIE,
+    ) is None
+    assert score_local.score(
+        dict(TENDER, secteur="services", objet="Entretien et réparation du logiciel Sage X3"),
+        COMPAGNIE,
+    ) is not None

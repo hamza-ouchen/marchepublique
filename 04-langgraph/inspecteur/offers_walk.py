@@ -19,24 +19,20 @@ import re
 import time
 from datetime import date, datetime, timezone
 from typing import Any
-from unicodedata import normalize
+from html import unescape
+from urllib.parse import urljoin
 
 import requests
 from requests.utils import cookiejar_from_dict, dict_from_cookiejar
 
 from . import config, db
+from .portal_notice import bid_deadline, historical_notice
 
 SEARCH_PAGE = f"{config.PORTAL_BASE}/index.php"
 SEARCH_PARAMS = {"page": "entreprise.EntrepriseAdvancedSearch"}
 _PAGER_NEXT = re.compile(
     r'id="ctl0_CONTENU_PAGE_resultSearch_PagerBottom_(ctl\d+)"'
     r'[^>]*>\s*<img[^>]*fleche-suivant')
-
-MONTHS_FR = {
-    "janv": 1, "fevr": 2, "févr": 2, "mars": 3, "avr": 4, "mai": 5, "juin": 6,
-    "juil": 7, "aout": 8, "août": 8, "sept": 9, "oct": 10, "nov": 11, "dec": 12,
-    "déc": 12,
-}
 
 SECTOR_KEYWORDS: list[tuple[str, list[str]]] = [
     ("Informatique", ["informatique", "numérique", "numerique", "logiciel",
@@ -61,20 +57,6 @@ def _sector_from_title(title: str) -> str:
         if hits > best_hits:
             best, best_hits = sector, hits
     return best
-
-
-def _parse_deadline(text: str) -> str | None:
-    m = re.search(r"(\d{1,2})\s+([A-Za-zÀ-ÿ]{3,5})\.?\s+(\d{4})", text)
-    if not m:
-        return None
-    key = normalize("NFKD", m.group(2).lower()).encode("ascii", "ignore").decode()[:4]
-    month = MONTHS_FR.get(key)
-    if not month:
-        return None
-    try:
-        return date(int(m.group(3)), month, int(m.group(1))).isoformat()
-    except ValueError:
-        return None
 
 
 def _parse_form(html: str) -> dict[str, str]:
@@ -150,7 +132,8 @@ def _parse_rows(html: str) -> list[dict[str, Any]]:
                              ("AOO", "AOJR", "Référence", "Détail"))
         amount = _after_label(lines, r"Estimation TTC[^:]*",
                               ("Acheteur", "Date", "Lieu"))
-        deadline = _parse_deadline(block)
+        close_date, close_time = bid_deadline(block)
+        deadline = close_date.isoformat() if close_date else None
 
         ref = (ref_m.group(1).strip() if ref_m else "")
         if not ref and link_m:
@@ -159,22 +142,16 @@ def _parse_rows(html: str) -> list[dict[str, Any]]:
         source_ref = f"portal:{ref}"
 
         city = place.title() if place else ""
-        if deadline:
-            try:
-                dl_date = date.fromisoformat(deadline)
-                if (dl_date - date.today()).days > 400:
-                    deadline = None  # fin d'affichage PV : non fiable
-            except ValueError:
-                deadline = None
         href = link_m.group(1) if link_m else ""
-        url = href if href.startswith("http") else (
-            config.PORTAL_BASE + href if href else "")
+        url = urljoin(SEARCH_PAGE, unescape(href)) if href else ""
         items.append({
             "source_ref": source_ref,
             "title": title[:250] or f"Consultation {ref}",
             "buyer": buyer[:180],
             "city": city,
             "deadline": deadline,
+            "heure_remise": close_time,
+            "notice_kind": historical_notice(block),
             "amount": amount[:80],
             "url": url,
         })
@@ -223,8 +200,8 @@ def upsert_rows(items: list[dict[str, Any]], today: date) -> tuple[int, int]:
                 dl_date = date.fromisoformat(str(it["deadline"]))
             except ValueError:
                 dl_date = None
-        if dl_date and dl_date < today:
-            continue  # consigne : ne pas remplir la base avec les finies
+        if not dl_date or dl_date < today or it.get("notice_kind"):
+            continue
         obj = clean_text(it.get("title")) or f"Consultation {ref}"
         city = clean_text(it.get("city"), 120) or "autre"
         buyer = clean_text(it.get("buyer"), 180) or "Inconnu"
@@ -238,6 +215,7 @@ def upsert_rows(items: list[dict[str, Any]], today: date) -> tuple[int, int]:
                 secteur=_sector_from_title(obj) or "autre", region=city,
                 montant_mad=parse_amount(it.get("amount")),
                 date_remise=dl_date, date_collecte=today,
+                heure_remise=it.get("heure_remise"),
                 statut="ouvert", source_url=url)
             written += 1
             new += 0 if existed else 1

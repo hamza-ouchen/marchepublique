@@ -50,6 +50,20 @@ export type Opportunity = {
   is_new: boolean;
 };
 
+export type OpportunityAction = {
+  status: "published" | "document" | "verify";
+  title: string;
+  action: string;
+  excerpt?: string;
+  source: {
+    reference: string;
+    url?: string | null;
+    filename?: string | null;
+    article?: string | null;
+    pages?: string | number | null;
+  };
+};
+
 export type OpportunityDetail = {
   company: { company_id: string; nom: string };
   date: string;
@@ -60,6 +74,8 @@ export type OpportunityDetail = {
     advice: string;
     points_to_verify: string[];
     evidence: Citation[];
+    actions?: OpportunityAction[];
+    score_note?: string | null;
   };
   documents: Array<{
     filename: string;

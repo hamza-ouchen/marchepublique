@@ -41,6 +41,11 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 import requests
 
+if __package__:
+    from .portal_notice import bid_deadline, historical_notice
+else:
+    from portal_notice import bid_deadline, historical_notice
+
 # -------------------------------------------------------------------
 # Chemins / config
 # -------------------------------------------------------------------
@@ -250,11 +255,8 @@ def _parse_rows(html: str) -> list[dict[str, Any]]:
         buyer = _after_label(lines, r"Acheteur public\b", ("Estimation", "Date", "Lieu"))
         place = _after_label(lines, r"Lieu d.exécution\b", ("AOO", "AOJR", "Référence", "Détail"))
         amount = _after_label(lines, r"Estimation TTC[^:]*", ("Acheteur", "Date", "Lieu"))
-        deadline_text = _after_label(
-            lines, r"Date(?: et heure)? limite de remise des plis\b",
-            ("Lieu", "Acheteur", "Référence", "Détail"),
-        )
-        deadline, heure_remise = _parse_date_time(deadline_text)
+        close_date, heure_remise = bid_deadline(block)
+        deadline = close_date.isoformat() if close_date else None
         publication, heure_publication = _parse_date_time(_after_label(
             lines, r"Date(?: de)? (?:mise en ligne|publication)\b",
             ("Date", "Lieu", "Acheteur", "Référence"),
@@ -277,6 +279,7 @@ def _parse_rows(html: str) -> list[dict[str, Any]]:
             "date_publication": publication, "heure_publication": heure_publication,
             "heure_remise": heure_remise,
             "url": url, "offer_type": offer_type, "raw": {"ref": ref},
+            "notice_kind": historical_notice(block),
         })
     return items
 
@@ -284,7 +287,7 @@ def _parse_rows(html: str) -> list[dict[str, Any]]:
 def _is_en_cours(item: dict[str, Any]) -> bool:
     """Garde les annonces qui publient une échéance de remise."""
     dl = item.get("deadline")
-    if not dl:
+    if not dl or item.get("notice_kind"):
         return False
     try:
         return date.fromisoformat(dl) >= date.today()
@@ -596,6 +599,8 @@ def import_to_db(items: list[dict[str, Any]], collect_date: str | None = None,
     vus: set[tuple[str, str]] = set()
     uniques: list[tuple[str, str, str, dict]] = []
     for item in items:
+        if item.get("notice_kind"):
+            continue
         ref, url, url_key, key = _tender_identity(item)
         if not ref or key in vus:
             continue

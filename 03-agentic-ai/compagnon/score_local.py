@@ -33,9 +33,8 @@ for _l in _env.read_text(encoding="utf-8").splitlines():
         os.environ.setdefault(k.strip(), v.strip())
 
 DOMAIN_ALIASES = {
-    "it": ["informatique", "numerique", "numérique", "logiciel",
-           "cybersecurite", "cybersécurité", "telecom", "télécom",
-           "digital", "developpement", "développement"],
+    "it": ["informatique", "logiciel", "progiciel", "cybersécurité", "télécom",
+           "système d’information", "hébergement cloud", "fibre optique"],
     "btp": ["travaux", "construction", "rehabilitation", "réhabilitation",
             "batiment", "bâtiment", "architecture", "genie civil", "génie civil",
             "assainissement", "électricité", "electricite"],
@@ -88,6 +87,14 @@ def same_domain(company_secteur: str, tender_secteur: str, objet: str = "") -> b
     ts = _normalize_domain(tender_secteur)
     if not cs:
         return False
+    if cs in {"it", "informatique"}:
+        scope = _normalize_domain(objet)
+        specialist_equipment = re.search(
+            r"\b(?:photogrammetr\w*|prises? de vues aeriennes?|plongee sous marine|"
+            r"photograph\w* sous marines?|videograph\w* sous marines?)\b", scope
+        )
+        if specialist_equipment and not re.search(r"\b(?:logiciels?|progiciels?|informatique)\b", scope):
+            return False
     if cs == ts:
         return True
     if ts in {"", "services", "services et maintenance", "fournitures", "travaux",
@@ -188,7 +195,7 @@ def _confidence(tender: dict) -> tuple[str, dict]:
     return "faible", {"reason": "donnees_manquantes", "signals": sorted(map(str, signaux))}
 
 
-VERSION = "2.2.0-local"
+VERSION = "2.3.0-local"
 
 
 def score(tender: dict, company: dict) -> dict | None:

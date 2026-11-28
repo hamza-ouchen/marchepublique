@@ -3,8 +3,7 @@
 # aomaroc en REPLI uniquement si le portail ne livre pas le dossier.
 #
 # Pour chaque offre ouverte sans document ingéré :
-#   1) page de détail : vraie date limite -> mise à jour (offre supprimée
-#      si la deadline est déjà passée) ;
+#   1) page de détail : confirmer le statut et la date de remise ;
 #   2) lien EntrepriseDemandeTelechargementDce -> formulaire -> ZIP DCE ;
 #   3) PDFs du ZIP (CPS d'abord, dédoublonnés sha256, récursifs ZIP
 #      imbriqués) -> ingestion TOTALE (même texte insuffisant) :
@@ -26,6 +25,7 @@ from typing import Any
 import requests
 
 from . import config, cps_aomaroc, cps_dce, cps_extract, db
+from .offers_status import reconcile_details
 
 
 def record_failure(reference: str, source_url: str, statut: str,
@@ -59,7 +59,7 @@ def process_tender(tender: dict[str, Any], session: requests.Session,
     if existing and existing.get("statut") in ("extracted", "ready"):
         return {"reference": ref, "status": "skipped", "reason": "deja_ingere"}
 
-    # 1) page de détail : deadline réelle (+ suppression si passée)
+    # 1) page de détail : vérifier la date de remise avant le téléchargement
     try:
         rd = session.get(cps_dce.detail_url(refc, org),
                          timeout=config.REQUEST_TIMEOUT_S)
@@ -67,15 +67,9 @@ def process_tender(tender: dict[str, Any], session: requests.Session,
     except requests.RequestException as exc:
         return {"reference": ref, "status": "portal_error",
                 "reason": f"detail: {str(exc)[:120]}"}
-    from .offers_status import parse_deadline_value
-    dl = parse_deadline_value(rd.text)
-    if dl is not None and dl >= today:
-        db.set_tender_deadline(ref, dl)
-    elif dl is None or dl < today:
-        if config.DELETE_FINISHED_OFFERS:
-            db.delete_offer(ref)
-            return {"reference": ref, "status": "deleted",
-                    "reason": f"deadline passee ({dl})"}
+    status, _ = reconcile_details(ref, tender["source_url"], rd.text, today)
+    if status != "ouvert":
+        return {"reference": ref, "status": status}
 
     # 2) lien de téléchargement DCE sur la page de détail
     link_m = cps_dce._DCE_LINK_RE.search(rd.text)

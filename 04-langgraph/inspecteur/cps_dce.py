@@ -27,7 +27,8 @@ _COMPLETE_BTN = "ctl0$CONTENU_PAGE$EntrepriseDownloadDce$completeDownload"
 _DOC_TYPE_RULES: list[tuple[str, re.Pattern[str]]] = [
     ("ADDITIF", re.compile(r"additif|rectificatif|avenant", re.I)),
     ("CPS", re.compile(r"\bc\.?p\.?s\b|cahier\s+des\s+(prescriptions|charges)", re.I)),
-    ("AVIS", re.compile(r"\bavis\b", re.I)),
+    ("PV", re.compile(r"\bpv\b|proc[eè]s[- ]verbal", re.I)),
+    ("AVIS", re.compile(r"\bavis\b|r[ée]sultats?[- ]d[ée]finitifs?", re.I)),
     ("DCE", re.compile(r"\brc\b|reglement|règlement", re.I)),
 ]
 _DOC_PRIORITY = {"CPS": 0, "DCE": 1, "ADDITIF": 2, "AVIS": 3}
@@ -56,7 +57,7 @@ def detail_url(refc: str, org: str) -> str:
 
 
 def classify_doc_type(filename: str) -> str:
-    name = PurePosixPath(filename).stem
+    name = PurePosixPath(filename).stem.replace("_", " ")
     for doc_type, rx in _DOC_TYPE_RULES:
         if rx.search(name):
             return doc_type
