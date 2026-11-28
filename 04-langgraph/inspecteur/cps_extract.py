@@ -35,6 +35,15 @@ def extract_with_pypdf(data: bytes) -> tuple[str, int]:
     return text, len(reader.pages)
 
 
+def extract_with_pymupdf(data: bytes) -> tuple[str, int]:
+    """Fast native text extraction. Much quicker than pypdf on large files."""
+    import pymupdf
+    with pymupdf.open(stream=data, filetype="pdf") as doc:
+        pages = [page.get_text("text") or "" for page in doc]
+    text = "\n\n".join(f"----- PAGE {i+1} -----\n{t}" for i, t in enumerate(pages))
+    return text, len(pages)
+
+
 def extract_with_ocr(data: bytes) -> tuple[str, int]:
     # Fallback OCR pour pages scannées. Requiert pytesseract + pdf2image +
     # binaire tesseract installé. Lève ImportError si absent.
@@ -244,16 +253,29 @@ def extract_text(data: bytes) -> dict[str, Any]:
     le résultat pypdf (même vide) et on le signale.
     """
     sha = _sha256(data)
-    # 1) pypdf
+    # 1) PyMuPDF first: much faster on large PDFs than pypdf.
+    pypdf_err = None
     try:
-        text, pages = extract_with_pypdf(data)
-    except Exception as exc:
-        text, pages = "", 0
-        pypdf_err = str(exc)
-    else:
-        pypdf_err = None
+        text, pages = extract_with_pymupdf(data)
+        extraction = "pymupdf"
+    except Exception:
+        try:
+            text, pages = extract_with_pypdf(data)
+            extraction = "pypdf"
+        except Exception as exc:
+            text, pages = "", 0
+            extraction = "pypdf"
+            pypdf_err = str(exc)
 
-    extraction = "pypdf"
+    # If PyMuPDF found too little text, try pypdf before considering OCR.
+    if text_length(text) < MIN_TEXT_CHARS and extraction == "pymupdf":
+        try:
+            text2, pages2 = extract_with_pypdf(data)
+            if text_length(text2) > text_length(text):
+                text, pages = text2, pages2
+                extraction = "pypdf"
+        except Exception:
+            pass
     if text_length(text) < MIN_TEXT_CHARS and os.environ.get("SOU9NA_OCR", "1").lower() not in ("0", "false", "non", "no"):
         # 2) OCR fallback
         try:

@@ -5,6 +5,8 @@
 # =====================================================================
 from __future__ import annotations
 
+import os
+import threading
 from datetime import datetime, timezone
 from typing import Any
 
@@ -15,6 +17,7 @@ from psycopg_pool import ConnectionPool
 from . import config
 
 _pool: ConnectionPool | None = None
+_pool_lock = threading.Lock()
 
 SCHEMA_SQL = """
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
@@ -70,17 +73,20 @@ def connect() -> psycopg.Connection:
     if not config.DATABASE_URL:
         raise RuntimeError("DATABASE_URL manquant (copier .env.example vers .env)")
     if _pool is None:
-        _pool = ConnectionPool(
-            config.DATABASE_URL,
-            min_size=1,
-            max_size=5,
-            open=True,
-            kwargs={
-                "autocommit": True,
-                "prepare_threshold": None,
-                "row_factory": dict_row,
-            },
-        )
+        with _pool_lock:
+            if _pool is None:
+                _pool = ConnectionPool(
+                    config.DATABASE_URL,
+                    min_size=1,
+                    max_size=int(os.getenv("DB_POOL_MAX", "32")),
+                    timeout=30.0,
+                    open=True,
+                    kwargs={
+                        "autocommit": True,
+                        "prepare_threshold": None,
+                        "row_factory": dict_row,
+                    },
+                )
     return _pool.getconn()
 
 

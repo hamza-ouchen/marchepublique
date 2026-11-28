@@ -54,6 +54,9 @@ MAX_ATTEMPTS = 4
 BATCH_SIZE = 24
 POST_TIMEOUT_S = 45.0
 REQUEST_DELAY_S = max(config.PORTAL_DELAY_S, 2.0)
+_SAVE_INTERVAL_S = 5.0
+_LAST_SAVE_TS = 0.0
+_THREAD_LOCAL = threading.local()
 
 
 def now_iso() -> str:
@@ -121,18 +124,50 @@ def load_state() -> dict:
     return state
 
 
-def save_state(state: dict) -> None:
+def save_state(state: dict, force: bool = False) -> None:
+    global _LAST_SAVE_TS
+    now = time.monotonic()
+    if not force and now - _LAST_SAVE_TS < _SAVE_INTERVAL_S:
+        return
     state["updated_at"] = now_iso()
     payload = json.dumps(state, ensure_ascii=False, indent=1)
+    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
     temp = STATE_FILE.with_suffix(".json.tmp")
-    temp.write_text(payload, encoding="utf-8")
-    try:
-        os.replace(temp, STATE_FILE)
-    except PermissionError:
-        # Windows can hold progress.json open briefly (editor / antivirus).
-        # Saving in place keeps the worker alive; the payload is already complete.
-        STATE_FILE.write_text(payload, encoding="utf-8")
-        temp.unlink(missing_ok=True)
+    for attempt in range(5):
+        try:
+            temp.write_text(payload, encoding="utf-8")
+            try:
+                os.replace(temp, STATE_FILE)
+            except PermissionError:
+                # Windows can hold progress.json open briefly (editor / antivirus).
+                # Saving in place keeps the worker alive; the payload is already complete.
+                STATE_FILE.write_text(payload, encoding="utf-8")
+                temp.unlink(missing_ok=True)
+            _LAST_SAVE_TS = now
+            return
+        except OSError:
+            if attempt == 4:
+                try:
+                    STATE_FILE.write_text(payload, encoding="utf-8")
+                except OSError:
+                    pass
+                _LAST_SAVE_TS = now
+                return
+            time.sleep(0.5 * (attempt + 1))
+
+
+def get_session() -> requests.Session:
+    session = getattr(_THREAD_LOCAL, "session", None)
+    if session is None:
+        session = requests.Session()
+        session.headers.update({"User-Agent": config.USER_AGENT})
+        adapter = requests.adapters.HTTPAdapter(
+            pool_connections=8, pool_maxsize=16, max_retries=1
+        )
+        session.mount("http://", adapter)
+        session.mount("https://", adapter)
+        _THREAD_LOCAL.session = session
+    return session
 
 
 def fetch_dce_zip_fast(session: requests.Session, dce_url: str) -> bytes:
@@ -193,8 +228,7 @@ def process_candidate(candidate: dict) -> dict:
     ref = candidate["reference"]
     out = {"documents_inserted": 0, "sections_inserted": 0,
            "field_updates": 0, "characters_added": 0, "error": None}
-    session = requests.Session()
-    session.headers.update({"User-Agent": config.USER_AGENT})
+    session = get_session()
     try:
         detail_url = candidate["source_url"]
         response = session.get(detail_url, timeout=config.REQUEST_TIMEOUT_S)
@@ -262,8 +296,8 @@ def process_candidate(candidate: dict) -> dict:
     except Exception as exc:  # noqa: BLE001
         out["error"] = f"{type(exc).__name__}: {exc}"[:240]
     finally:
-        session.close()
-        time.sleep(REQUEST_DELAY_S)
+        if REQUEST_DELAY_S > 0:
+            time.sleep(REQUEST_DELAY_S)
     return out
 
 
@@ -287,18 +321,34 @@ def report(state: dict, candidates: list[dict]) -> None:
         "field_updates": stats["field_updates"],
         "characters_added": stats["characters_added"],
     }
-    save_state(state)
+    save_state(state, force=True)
     print(json.dumps(summary, ensure_ascii=False), flush=True)
 
 
 def main() -> None:
+    global REQUEST_DELAY_S
     parser = argparse.ArgumentParser()
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--max-attempts", type=int, default=MAX_ATTEMPTS)
     parser.add_argument("--limit", type=int, default=0, help="process only the first N candidates")
     parser.add_argument("--batch", type=int, default=BATCH_SIZE,
                         help="candidates per scheduling batch")
+    parser.add_argument("--request-delay", type=float, default=None,
+                        help="seconds to sleep after each candidate (fast mode uses 0)")
+    parser.add_argument("--fast", action="store_true",
+                        help="high-concurrency mode with no per-candidate delay")
     args = parser.parse_args()
+    if args.fast:
+        REQUEST_DELAY_S = 0.0
+        # OCR is the main slow path. The fast pass extracts native PDF text;
+        # scanned-only files can be OCR'd later in a targeted pass.
+        os.environ["SOU9NA_OCR"] = "0"
+        if args.workers <= 4:
+            args.workers = 32
+        if args.batch <= BATCH_SIZE:
+            args.batch = 256
+    if args.request_delay is not None:
+        REQUEST_DELAY_S = max(0.0, args.request_delay)
 
     try:
         fd = os.open(LOCK_FILE, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -381,6 +431,7 @@ def main() -> None:
 
             report(state, candidates)
         report(state, candidates)
+        save_state(state, force=True)
         print("[DONE] portal document collection finished", flush=True)
     finally:
         stop.set()

@@ -63,8 +63,8 @@ def connect():
                 _POOL = ConnectionPool(
                     conninfo=DATABASE_URL,
                     min_size=1,
-                    max_size=12,
-                    timeout=10.0,
+                    max_size=int(os.getenv("DB_POOL_MAX", "32")),
+                    timeout=30.0,
                     kwargs={"row_factory": dict_row, "prepare_threshold": None},
                     open=True,
                 )
