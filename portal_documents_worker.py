@@ -46,6 +46,8 @@ WORK.mkdir(exist_ok=True)
 STATE_FILE = WORK / "progress.json"
 LOCK_FILE = WORK / "active.lock"
 ZIPS = ROOT / "documents_offres_aomaroc" / "zips"
+DOWNLOAD_DIR = ROOT / "documents_offres_aomaroc" / "a_telecharger"
+DOWNLOAD_ONLY = False
 
 FIELDS = ("montant_mad", "caution_mad", "delai_jours", "date_publication",
           "date_remise", "heure_publication", "heure_remise", "lots",
@@ -78,7 +80,9 @@ def now_iso() -> str:
 
 def local_identities() -> set[str]:
     found: set[str] = set()
-    for base in (ZIPS, ZIPS / "agent-2"):
+    for base in (ZIPS, ZIPS / "agent-2", DOWNLOAD_DIR):
+        if not base.exists():
+            continue
         for path in base.glob("*.zip"):
             match = re.fullmatch(r"(\d+)_([a-z0-9]+)", path.stem, re.I)
             if match:
@@ -126,13 +130,14 @@ def load_state() -> dict:
             "items": {},
             "stats": {"candidates": 0, "processed": 0, "succeeded": 0, "failed": 0,
                       "documents_inserted": 0, "sections_inserted": 0,
-                      "field_updates": 0, "characters_added": 0},
+                      "field_updates": 0, "characters_added": 0,
+                      "zips_saved": 0, "zip_bytes": 0},
         }
     state.setdefault("items", {})
     state.setdefault("stats", {})
     for key in ("candidates", "processed", "succeeded", "failed",
                 "documents_inserted", "sections_inserted", "field_updates",
-                "characters_added"):
+                "characters_added", "zips_saved", "zip_bytes"):
         state["stats"].setdefault(key, 0)
     return state
 
@@ -240,7 +245,8 @@ def _document_values(reference: str):
 def process_candidate(candidate: dict) -> dict:
     ref = candidate["reference"]
     out = {"documents_inserted": 0, "sections_inserted": 0,
-           "field_updates": 0, "characters_added": 0, "error": None}
+           "field_updates": 0, "characters_added": 0,
+           "zips_saved": 0, "zip_bytes": 0, "error": None}
     session = get_session()
     try:
         detail_url = candidate["source_url"]
@@ -252,7 +258,7 @@ def process_candidate(candidate: dict) -> dict:
 
         today = datetime.now(ZoneInfo("Africa/Casablanca")).date()
         status, _ = reconcile_details(ref, detail_url, response.text, today)
-        if status != "ouvert":
+        if status == "archived" or (status != "ouvert" and not DOWNLOAD_ONLY):
             return out
 
         zip_bytes = None
@@ -261,6 +267,18 @@ def process_candidate(candidate: dict) -> dict:
             dce_url = urljoin(response.url, match.group(1))
             zip_bytes = fetch_dce_zip_fast(session, dce_url)
             source_url = dce_url
+            if DOWNLOAD_ONLY:
+                DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+                stem = re.sub(r"[^A-Za-z0-9_.-]+", "_",
+                              f"{candidate.get('refc')}_{candidate.get('org')}").strip("_")
+                target = DOWNLOAD_DIR / f"{stem or ref}.zip"
+                if not (target.exists() and target.stat().st_size > 0):
+                    temp = target.with_suffix(".zip.part")
+                    temp.write_bytes(zip_bytes)
+                    os.replace(temp, target)
+                    out["zips_saved"] = 1
+                    out["zip_bytes"] = len(zip_bytes)
+                return out
         else:
             # Some notices expose only a direct AJL/avis PDF and no DCE form.
             from inspecteur import cps_download
@@ -337,13 +355,15 @@ def report(state: dict, candidates: list[dict]) -> None:
         "sections_inserted": stats["sections_inserted"],
         "field_updates": stats["field_updates"],
         "characters_added": stats["characters_added"],
+        "zips_saved": stats["zips_saved"],
+        "zip_bytes": stats["zip_bytes"],
     }
     save_state(state, force=True)
     print(json.dumps(summary, ensure_ascii=False), flush=True)
 
 
 def main() -> None:
-    global REQUEST_DELAY_S, _EXTRACT_POOL
+    global REQUEST_DELAY_S, _EXTRACT_POOL, DOWNLOAD_ONLY, DOWNLOAD_DIR, STATE_FILE, LOCK_FILE
     parser = argparse.ArgumentParser()
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--max-attempts", type=int, default=MAX_ATTEMPTS)
@@ -356,7 +376,23 @@ def main() -> None:
                         help="high-concurrency mode with no per-candidate delay")
     parser.add_argument("--extract-workers", type=int, default=0,
                         help="PDF extraction processes (fast mode defaults to CPU-based)")
+    parser.add_argument("--download-only", action="store_true",
+                        help="save portal DCE ZIPs to disk without extracting them")
+    parser.add_argument("--download-dir", default=str(DOWNLOAD_DIR),
+                        help="directory for downloaded ZIPs")
     args = parser.parse_args()
+    if args.download_only:
+        DOWNLOAD_ONLY = True
+        DOWNLOAD_DIR = Path(args.download_dir)
+        DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        STATE_FILE = WORK / "progress-download.json"
+        LOCK_FILE = WORK / "active-download.lock"
+        REQUEST_DELAY_S = 0.0
+        args.extract_workers = 0
+        if args.workers <= 4:
+            args.workers = 16
+        if args.batch <= BATCH_SIZE:
+            args.batch = 256
     if args.fast:
         REQUEST_DELAY_S = 0.0
         # OCR is the main slow path. The fast pass extracts native PDF text;
@@ -448,7 +484,8 @@ def main() -> None:
                         item["field_updates"] = result["field_updates"]
                         state["stats"]["succeeded"] += 1
                         for key in ("documents_inserted", "sections_inserted",
-                                    "field_updates", "characters_added"):
+                                    "field_updates", "characters_added",
+                                    "zips_saved", "zip_bytes"):
                             state["stats"][key] += int(result.get(key) or 0)
                     save_state(state)
 
