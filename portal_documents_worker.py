@@ -17,7 +17,7 @@ import re
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urljoin
@@ -30,6 +30,7 @@ from a2a_env import charger_env  # noqa: E402
 
 charger_env()
 
+import cps_extract  # noqa: E402
 import cps_ingest  # noqa: E402
 import db_cps  # noqa: E402
 from zoneinfo import ZoneInfo
@@ -57,6 +58,18 @@ REQUEST_DELAY_S = max(config.PORTAL_DELAY_S, 2.0)
 _SAVE_INTERVAL_S = 5.0
 _LAST_SAVE_TS = 0.0
 _THREAD_LOCAL = threading.local()
+_EXTRACT_POOL: ProcessPoolExecutor | None = None
+
+
+def _extract_pdf_task(pdf_bytes: bytes) -> dict:
+    info = cps_extract.extract_text(pdf_bytes)
+    return {"info": info, "sections": cps_extract.split_into_sections(info["text"])}
+
+
+def extract_pdf_fast(pdf_bytes: bytes) -> dict:
+    if _EXTRACT_POOL is None:
+        return _extract_pdf_task(pdf_bytes)
+    return _EXTRACT_POOL.submit(_extract_pdf_task, pdf_bytes).result()
 
 
 def now_iso() -> str:
@@ -261,10 +274,12 @@ def process_candidate(candidate: dict) -> dict:
                 except Exception:
                     continue
                 name = pdf_url.rsplit("/", 1)[-1][:120] or "avis.pdf"
+                pre = extract_pdf_fast(pdf)
                 result = cps_ingest.ingest_cps(
                     ref, pdf, source_url=pdf_url,
                     doc_type=cps_dce.classify_doc_type(name), filename=name,
-                    storage_uploader=None,
+                    storage_uploader=None, extraction_result=pre["info"],
+                    sections_result=pre["sections"],
                 )
                 if result.get("status") == "extracted":
                     out["documents_inserted"] += 1
@@ -278,10 +293,12 @@ def process_candidate(candidate: dict) -> dict:
             for name, pdf in cps_dce.pdfs_from_zip(zip_bytes):
                 if len(pdf) > cps_ingest.MAX_PDF_BYTES:
                     continue
+                pre = extract_pdf_fast(pdf)
                 result = cps_ingest.ingest_cps(
                     ref, pdf, source_url=source_url,
                     doc_type=cps_dce.classify_doc_type(name), filename=name,
-                    storage_uploader=None,
+                    storage_uploader=None, extraction_result=pre["info"],
+                    sections_result=pre["sections"],
                 )
                 if result.get("status") == "extracted":
                     out["documents_inserted"] += 1
@@ -326,7 +343,7 @@ def report(state: dict, candidates: list[dict]) -> None:
 
 
 def main() -> None:
-    global REQUEST_DELAY_S
+    global REQUEST_DELAY_S, _EXTRACT_POOL
     parser = argparse.ArgumentParser()
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--max-attempts", type=int, default=MAX_ATTEMPTS)
@@ -337,6 +354,8 @@ def main() -> None:
                         help="seconds to sleep after each candidate (fast mode uses 0)")
     parser.add_argument("--fast", action="store_true",
                         help="high-concurrency mode with no per-candidate delay")
+    parser.add_argument("--extract-workers", type=int, default=0,
+                        help="PDF extraction processes (fast mode defaults to CPU-based)")
     args = parser.parse_args()
     if args.fast:
         REQUEST_DELAY_S = 0.0
@@ -347,6 +366,8 @@ def main() -> None:
             args.workers = 32
         if args.batch <= BATCH_SIZE:
             args.batch = 256
+        if args.extract_workers <= 0:
+            args.extract_workers = max(2, min(12, (os.cpu_count() or 4) - 1))
     if args.request_delay is not None:
         REQUEST_DELAY_S = max(0.0, args.request_delay)
 
@@ -380,6 +401,8 @@ def main() -> None:
     monitor = threading.Thread(target=heartbeat, daemon=True)
     monitor.start()
     try:
+        if args.extract_workers > 0:
+            _EXTRACT_POOL = ProcessPoolExecutor(max_workers=args.extract_workers)
         while True:
             pending = []
             for candidate in candidates:
@@ -436,6 +459,8 @@ def main() -> None:
     finally:
         stop.set()
         monitor.join(timeout=3)
+        if _EXTRACT_POOL is not None:
+            _EXTRACT_POOL.shutdown(wait=False, cancel_futures=True)
         if db_cps._POOL is not None:
             db_cps._POOL.close()
         LOCK_FILE.unlink(missing_ok=True)

@@ -27,7 +27,8 @@ def ingest_cps(reference: str, pdf_bytes: bytes, *,
                storage_path: str | None = None,
                storage_uploader: Callable[[str, bytes], str] | None = None,
                request_id: str | None = None,
-               extraction_result: dict[str, Any] | None = None) -> dict[str, Any]:
+               extraction_result: dict[str, Any] | None = None,
+               sections_result: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Ingère un CPS (PDF) pour un tender.
 
     Retourne un dict {status, document_id, sections, char_count, ...}.
@@ -70,8 +71,9 @@ def ingest_cps(reference: str, pdf_bytes: bytes, *,
             return {"status": "echec", "reason": "storage_upload_failed",
                     "error": str(exc)[:200]}
 
-    # 5) Découpage en sections
-    sections = cps_extract.split_into_sections(info["text"])
+    # 5) Découpage en sections (precomputed in the process pool when provided)
+    sections = (sections_result if sections_result is not None
+                else cps_extract.split_into_sections(info["text"]))
 
     # 6) Statut final
     has_text = info["char_count"] >= cps_extract.MIN_TEXT_CHARS
