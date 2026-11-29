@@ -84,7 +84,13 @@ def main():
     charger_env()
     with psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row,
                          connect_timeout=8, prepare_threshold=None) as conn:
-        if args.apply:
+        if args.apply and not conn.execute("""
+            SELECT EXISTS (
+                SELECT 1 FROM pg_attribute
+                WHERE attrelid = 'public.tenders'::regclass
+                  AND attname = 'lot_details' AND NOT attisdropped
+            )
+        """).fetchone()["exists"]:
             conn.execute("SET LOCAL lock_timeout = '4s'")
             migration = Path(__file__).resolve().parents[2] / "02-backend/migrations/026_tender_lot_details.sql"
             conn.execute(migration.read_text(encoding="utf-8"))
