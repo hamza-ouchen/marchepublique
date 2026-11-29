@@ -28,14 +28,14 @@ _CANDIDATES = r"""
 """
 
 
-def run(conn, reference=None, apply=False):
+def run(conn, reference=None, apply=False, batch_size=10):
     if not apply:
         conn.execute("SET TRANSACTION READ ONLY")
     conn.execute("SET LOCAL statement_timeout = '45s'")
     tenders = conn.execute(_CANDIDATES, (reference, reference)).fetchall()
     report = Counter()
-    for start in range(0, len(tenders), 35):
-        batch = tenders[start:start + 35]
+    for start in range(0, len(tenders), batch_size):
+        batch = tenders[start:start + batch_size]
         docs = defaultdict(list)
         for row in conn.execute("""
             SELECT reference, id, filename, extracted_text FROM tender_documents
@@ -47,8 +47,15 @@ def run(conn, reference=None, apply=False):
         updates = []
         for tender in batch:
             ref = tender["reference"]
-            lots = extract_lots(tender, docs[ref])
             report["candidates"] += 1
+            try:
+                lots = extract_lots(tender, docs.pop(ref, ()))
+            except MemoryError:
+                if reference:
+                    raise
+                report["memory_limited_tenders"] += 1
+                print(json.dumps({"retry_reference": ref, "reason": "memory limit"}, ensure_ascii=False), flush=True)
+                continue
             if not lots:
                 report["unresolved_tenders"] += 1
             else:
@@ -73,6 +80,8 @@ def run(conn, reference=None, apply=False):
                 )
                 report["changed_tenders"] += cur.rowcount
             conn.commit()
+        if not reference and (start + len(batch)) % (batch_size * 28) == 0:
+            print(f"Processed {start + len(batch)}/{len(tenders)} candidates", flush=True)
     print(json.dumps({"mode": "apply" if apply else "dry-run", **report}, ensure_ascii=False), flush=True)
 
 
@@ -80,6 +89,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reference")
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--batch-size", type=int, default=10, choices=range(1, 36), metavar="1–35")
     args = parser.parse_args()
     charger_env()
     with psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row,
@@ -96,7 +106,7 @@ def main():
             conn.execute(migration.read_text(encoding="utf-8"))
             conn.commit()
             conn.execute("SET LOCAL lock_timeout = '4s'")
-        run(conn, args.reference, args.apply)
+        run(conn, args.reference, args.apply, args.batch_size)
 
 
 if __name__ == "__main__":
