@@ -11,6 +11,7 @@ import re
 import sys
 import threading
 import time
+import zipfile
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -56,24 +57,18 @@ def save_state(state: dict) -> None:
     with _STATE_LOCK:
         STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
         payload = json.dumps(state, ensure_ascii=False, indent=1)
-        temp = STATE_FILE.with_suffix(".json.tmp")
-        for attempt in range(5):
+        for attempt in range(6):
             try:
-                temp.write_text(payload, encoding="utf8")
-                try:
-                    os.replace(temp, STATE_FILE)
-                except PermissionError:
-                    STATE_FILE.write_text(payload, encoding="utf8")
-                    temp.unlink(missing_ok=True)
+                STATE_FILE.write_text(payload, encoding="utf8")
                 return
             except OSError:
-                if attempt == 4:
+                if attempt == 5:
                     try:
                         STATE_FILE.write_text(payload, encoding="utf8")
                     except OSError:
                         pass
                     return
-                time.sleep(0.3 * (attempt + 1))
+                time.sleep(0.25 * (attempt + 1))
 
 
 def reference_map() -> tuple[dict[tuple[str, str], str], dict[str, str]]:
@@ -95,6 +90,17 @@ def reference_map() -> tuple[dict[tuple[str, str], str], dict[str, str]]:
         if ref:
             by_ref.setdefault(str(ref), row["reference"])
     return by_pair, by_ref
+
+
+def iter_zip_pdfs(path: Path):
+    with zipfile.ZipFile(path) as archive:
+        for entry in archive.infolist():
+            if entry.is_dir() or not entry.filename.lower().endswith(".pdf"):
+                continue
+            try:
+                yield entry.filename, archive.read(entry)
+            except (OSError, zipfile.BadZipFile, RuntimeError):
+                continue
 
 
 def main() -> None:
@@ -127,8 +133,7 @@ def main() -> None:
             out["error"] = "reference_not_found"
             return out
         try:
-            raw = path.read_bytes()
-            pdfs = list(cps_dce.pdfs_from_zip(raw))
+            pdfs = list(iter_zip_pdfs(path))
             for name, pdf in pdfs:
                 if len(pdf) > MAX_PDF_BYTES:
                     continue
@@ -153,8 +158,8 @@ def main() -> None:
         return out
 
     global pool
-    with ProcessPoolExecutor(max_workers=max(1, min(4, (os.cpu_count() or 4)))) as pool:
-        with ThreadPoolExecutor(max_workers=8) as threads:
+    with ProcessPoolExecutor(max_workers=1) as pool:
+        with ThreadPoolExecutor(max_workers=2) as threads:
             futures = {threads.submit(process, p): p for p in pending}
             for future in as_completed(futures):
                 path = futures[future]

@@ -62,8 +62,7 @@ def _installer(monkeypatch, score_total, confiance, has_doc, *, tender=None,
                         lambda cid: copy.deepcopy(entreprise or ENTREPRISE))
     monkeypatch.setattr(db_juge, "qualification_section",
                         lambda ref: copy.deepcopy(section) if section else None)
-    monkeypatch.setattr(db_juge, "upsert_verdict", lambda payload: ecrits.append(payload))
-    monkeypatch.setattr(db_juge, "commit_verdicts", lambda: None)
+    monkeypatch.setattr(db_juge, "write_verdicts", ecrits.extend)
     return ecrits
 
 

@@ -14,7 +14,10 @@ import sys
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from pathlib import Path
+from time import sleep
 from typing import Any
+
+from psycopg import OperationalError
 
 _ROOT = Path(__file__).resolve().parents[1]
 for _chemin in (
@@ -33,6 +36,16 @@ def _trace(rapport: dict[str, Any], etape: str, detail: str) -> None:
     rapport["etapes"].append(f"{etape} : {detail}")
 
 
+def _retry_database_step(operation, *args, **kwargs):
+    """Retry connection failures for idempotent local database steps."""
+    for delay in (1, 3):
+        try:
+            return operation(*args, **kwargs)
+        except OperationalError:
+            sleep(delay)
+    return operation(*args, **kwargs)
+
+
 def calculer_maintenant(company_id: str, date_cible: str | None = None,
                         avec_distribution: bool = True) -> dict[str, Any]:
     """Score, statue, compose et distribue à partir des offres déjà en base."""
@@ -48,7 +61,7 @@ def calculer_maintenant(company_id: str, date_cible: str | None = None,
 
     try:
         import score_local
-        scores = score_local.run_scoring(company_id, jour, all_open=True)
+        scores = _retry_database_step(score_local.run_scoring, company_id, jour, all_open=True)
         rapport["scores"] = scores
         _trace(rapport, "calculer_scores",
                f"{scores.get('scores_ecrits')} scores sur "
@@ -64,7 +77,7 @@ def calculer_maintenant(company_id: str, date_cible: str | None = None,
 
     try:
         import juge
-        verdicts = juge.juger(jour, company_id)
+        verdicts = _retry_database_step(juge.juger, jour, company_id)
         rapport["verdicts"] = verdicts
         _trace(rapport, "statuer",
                f"{verdicts.get('verdicts_ecrits')} verdicts "
@@ -76,7 +89,7 @@ def calculer_maintenant(company_id: str, date_cible: str | None = None,
 
     try:
         import compose_digest
-        digest = compose_digest.composer(jour, company_id)
+        digest = _retry_database_step(compose_digest.composer, jour, company_id)
         rapport["digest"] = digest
         _trace(rapport, "composer_digest",
                f"{digest.get('digests_composes')} digests composés")

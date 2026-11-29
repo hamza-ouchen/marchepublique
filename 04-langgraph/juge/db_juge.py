@@ -3,6 +3,7 @@
 # =====================================================================
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -34,7 +35,6 @@ def get_conn():
 
 
 _CACHE: dict[str, Any] = {}
-_WRITE_CONN = None
 
 
 def scores_for_date(date: str, company: str | None = None) -> list[dict[str, Any]]:
@@ -112,16 +112,23 @@ def entreprise_by_id(company_id: str) -> dict[str, Any] | None:
     return _CACHE[company_id]
 
 
-def upsert_verdict(row: dict[str, Any]) -> None:
-    """Une seule connexion en écriture (autocommit) pour tout le lot."""
-    global _WRITE_CONN
-    if _WRITE_CONN is None or _WRITE_CONN.closed:
-        # Une seule transaction pour tout le lot (au lieu d'un commit par
-        # verdict) : c'est ce qui faisait dépasser le délai A2A du JUGE.
-        _WRITE_CONN = psycopg.connect(os.environ["DATABASE_URL"],
-                                      prepare_threshold=None)
-    with _WRITE_CONN.cursor() as cur:
-        cur.execute(
+def write_verdicts(rows: list[dict[str, Any]]) -> None:
+    """Use one fresh connection and an atomic transaction for each verdict batch."""
+    if not rows:
+        return
+    payloads = [
+        {
+            "company_id": row["company_id"],
+            "reference": row["reference"],
+            "verdict": row["verdict"],
+            "controles": json.dumps(row["controles"]),
+            "justifications": json.dumps(row["justifications"]),
+            "risques": json.dumps(row["risques_a_verifier"]),
+        }
+        for row in rows
+    ]
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.executemany(
             """
             INSERT INTO verdicts
               (company_id, reference, verdict, controles, justifications, risques_a_verifier, rendu_le)
@@ -135,19 +142,5 @@ def upsert_verdict(row: dict[str, Any]) -> None:
               risques_a_verifier = EXCLUDED.risques_a_verifier,
               rendu_le = now()
             """,
-            {
-                "company_id": row["company_id"],
-                "reference": row["reference"],
-                "verdict": row["verdict"],
-                "controles": __import__("json").dumps(row["controles"]),
-                "justifications": __import__("json").dumps(row["justifications"]),
-                "risques": __import__("json").dumps(row["risques_a_verifier"]),
-            },
+            payloads,
         )
-
-
-def commit_verdicts() -> None:
-    """Valide le lot complet en une seule transaction."""
-    global _WRITE_CONN
-    if _WRITE_CONN is not None and not _WRITE_CONN.closed:
-        _WRITE_CONN.commit()

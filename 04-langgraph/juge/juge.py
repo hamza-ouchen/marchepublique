@@ -93,7 +93,7 @@ def juger(date_cible: str, company: str | None = None) -> dict[str, Any]:
     go = a_et = no_go = 0
     avec_doc = sans_doc = 0
     confiances = {"eleve": 0, "moyen": 0, "faible": 0}
-    ecrits = 0
+    verdict_rows: list[dict[str, Any]] = []
     details = []
 
     for sc in scores:
@@ -281,7 +281,7 @@ def juger(date_cible: str, company: str | None = None) -> dict[str, Any]:
                 if repli not in risques:
                     risques.append(repli)
 
-        db_juge.upsert_verdict({
+        verdict_rows.append({
             "company_id": company_id,
             "reference": reference,
             "verdict": verdict,
@@ -289,7 +289,6 @@ def juger(date_cible: str, company: str | None = None) -> dict[str, Any]:
             "justifications": justifications,
             "risques_a_verifier": risques,
         })
-        ecrits += 1
         if has_doc:
             avec_doc += 1
         else:
@@ -308,11 +307,11 @@ def juger(date_cible: str, company: str | None = None) -> dict[str, Any]:
             "source_preuve": source_preuve,
         })
 
-    db_juge.commit_verdicts()
+    db_juge.write_verdicts(verdict_rows)
 
     return {
         "date": date_cible,
-        "verdicts_ecrits": ecrits,
+        "verdicts_ecrits": len(verdict_rows),
         "go": go,
         "a_etudier": a_et,
         "no_go": no_go,
