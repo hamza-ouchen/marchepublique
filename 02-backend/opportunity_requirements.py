@@ -288,7 +288,8 @@ def build_requirements(offer, documents, *, qualifications=None):
         if not rows:
             if not conflicts[lot] and not missing:
                 pending.append(_item(offer, f"Lot {lot} · quantités non établies",
-                                     "Aucun tableau lisible n’associe les désignations et les quantités à ce lot.",
+                                     "Les pièces analysées ne permettent pas de confirmer les quantités par article. "
+                                     "Consulter le bordereau de prix de ce lot dans le dossier officiel.",
                                      status="verify"))
             continue
         by_page = defaultdict(list)

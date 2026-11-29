@@ -48,7 +48,8 @@ function authorization(): Record<string, string> {
 function handleUnauthorized() {
   clearAuth();
   if (typeof window !== "undefined" && window.location.pathname !== "/login") {
-    window.location.replace("/login");
+    const query = window.location.pathname === "/source" ? window.location.search : "";
+    window.location.replace("/login" + (query ? "?source=" + encodeURIComponent(query) : ""));
   }
 }
 
@@ -64,13 +65,8 @@ function params(values: Record<string, string | number | boolean | undefined | n
 }
 
 async function download(path: string, name: string, method = "GET") {
-  const response = await fetch(`${BASE_URL}${path}`, { method, headers: authorization() });
-  if (!response.ok) {
-    if (response.status === 401) handleUnauthorized();
-    const body = await response.json().catch(() => null);
-    throw new Error(typeof body?.detail === "string" ? body.detail : `Téléchargement indisponible (${response.status}).`);
-  }
-  const url = URL.createObjectURL(await response.blob());
+  const blob = await fetchFile(path, method);
+  const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
   link.download = name;
@@ -80,7 +76,20 @@ async function download(path: string, name: string, method = "GET") {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+async function fetchFile(path: string, method: string) {
+  const response = await fetch(`${BASE_URL}${path}`, { method, headers: authorization() });
+  if (!response.ok) {
+    if (response.status === 401) handleUnauthorized();
+    const body = await response.json().catch(() => null);
+    throw new Error(typeof body?.detail === "string" ? body.detail : `Téléchargement indisponible (${response.status}).`);
+  }
+  return response.blob();
+}
+
 export const api = {
+  sourcePdf(reference: string, filename: string) {
+    return fetchFile(`/api/opportunity-archive${params({ reference, filename })}`, "POST");
+  },
   profile() {
     return request<CompanyProfile>("/api/profile");
   },

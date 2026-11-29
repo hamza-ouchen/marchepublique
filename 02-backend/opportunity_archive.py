@@ -7,6 +7,7 @@ from threading import BoundedSemaphore, Lock
 from weakref import WeakValueDictionary
 from zipfile import BadZipFile, ZipFile
 from urllib.parse import unquote, urlsplit
+from pathlib import PurePosixPath
 
 from fastapi import HTTPException
 import requests
@@ -53,6 +54,25 @@ def _valid_zip(content):
         if not any(not entry.is_dir() for entry in archive.infolist()):
             raise ValueError("Archive vide")
     return content
+
+
+def pdf_from_dce(content: bytes, filename: str) -> bytes:
+    """Return an unambiguous cited PDF from an already authorized DCE download."""
+    if filename.casefold().endswith(".pdf"):
+        try:
+            with ZipFile(BytesIO(content)) as archive:
+                members = []
+                for entry in archive.infolist():
+                    name = PurePosixPath(entry.filename.replace("\\", "/")).name
+                    if filename in (name, cps_dce.sanitize_path_part(name)):
+                        members.append(entry)
+                if len(members) == 1 and members[0].file_size <= _MAX_ZIP:
+                    data = archive.read(members[0])
+                    if data.lstrip().startswith(b"%PDF-"):
+                        return data
+        except (BadZipFile, RuntimeError, ValueError):
+            pass
+    raise HTTPException(404, "Pièce individuelle indisponible. Consultez le dossier ZIP.")
 
 
 def _stored_zip(reference):

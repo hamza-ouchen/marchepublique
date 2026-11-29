@@ -1,7 +1,19 @@
 import type { Lang, Opportunity } from "./types";
 
+export const verdictLabels = {
+  fr: { go: "GO", study: "À étudier", nogo: "NO-GO", pending: "À confirmer" },
+  ar: { go: "يمكن التحضير", study: "قيد الدراسة", nogo: "غير مناسب", pending: "في انتظار التحقق" },
+};
+
 export function opportunityHref(reference: string): string {
   return `/offres?reference=${encodeURIComponent(reference)}`;
+}
+
+export function sourceHref(reference: string, filename: string, pages?: string | number | null) {
+  const params = new URLSearchParams({ reference, filename });
+  const page = String(pages ?? "").match(/^(?:p(?:ages?)?\.?\s*)?([1-9]\d*)\b/i);
+  if (page) params.set("page", page[1]);
+  return "/source?" + params;
 }
 
 const regions: Record<string, string> = {

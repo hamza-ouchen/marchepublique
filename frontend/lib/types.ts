@@ -43,6 +43,8 @@ export type OpportunityLot = {
   sector_status?: "relevant" | "outside_sector" | "unknown";
   verdict?: Verdict;
   decision_reason?: string;
+  documented_risks?: { field: string; text: string }[];
+  qualification_source?: { filename: string; article?: string; pages?: string | number } | null;
   evidence_gaps?: Array<"quantities" | "checklist">;
   confidence?: string | null;
   factors?: Record<string, number | string | object>;
@@ -68,7 +70,7 @@ export type Opportunity = {
   amount: number | null;
   guarantee: number | null;
   guarantee_status?: string | null;
-  match_score: number;
+  match_score: number | null;
   multi_lot?: boolean;
   lots?: OpportunityLot[];
   best_lot?: number | null;

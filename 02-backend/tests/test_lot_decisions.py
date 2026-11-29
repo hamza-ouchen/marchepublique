@@ -102,6 +102,33 @@ def test_outside_sector_is_unscored():
     assert lots[1]["match_score"] is None
 
 
+def test_65iuh2c_per_lot_decision_overrides_stale_summary():
+    from bid_decision import build_bid_actions
+
+    reason = "Qualifications à confirmer dans RC.pdf, Article 5."
+    execution = {"days": 90, "label": "90 jours"}
+    one = {"number": 1, "title": "Robotique", "estimate_mad": 746520, "guarantee_mad": 13400,
+           "execution": execution, "sector_status": "outside_sector", "match_score": None}
+    two = {"number": 2, "title": "Informatique", "estimate_mad": 252840, "guarantee_mad": 4500,
+           "execution": execution, "sector_status": "relevant", "match_score": 72,
+           "sources": {"execution": [{"document": "CPS.pdf", "page": 6, "article": "12"}]},
+           "factors": {"confiance_detail": {"missing": ["quantities"]}}}
+    row = {"reference": "65IUH2C/2026", "match_total": 85, "verdict": "GO",
+           "calcule_le": "2026-11-29", "cree_le": "2026-11-29",
+           "composantes": {"lots": [one, two], "best_lot": 2, "qualification_check": {}},
+           "controles": {"_reason": "ancien motif", "_confiance": "eleve",
+                        "_lot_decisions": {"2": {"verdict": "A_ETUDIER", "confidence": "moyen", "reason": reason}}}}
+    offer = _opportunite(row, PROFILE)
+    assert (offer["best_lot"], offer["match_score"], offer["verdict"], offer["confidence"], offer["decision_reason"]) == (
+        2, 72, "study", "moyen", reason)
+    actions = build_bid_actions(offer, PROFILE, [])
+    assert not [a for a in actions if a["status"] in {"risk", "decision"}]
+    assert actions[0]["status"] == "recommendation" and actions[0]["source"]["pages"] == 6
+    row["controles"]["_lot_decisions"] = {}
+    pending = _opportunite(row, PROFILE)
+    assert pending["best_lot"] is None and pending["match_score"] is None
+
+
 @pytest.mark.parametrize(("profile_fields", "guarantee", "coverage", "verdict", "control"), [
     ({}, 0, "covered", "GO", "ok"),
     ({}, None, "covered", "A_ETUDIER", "inconnu"),

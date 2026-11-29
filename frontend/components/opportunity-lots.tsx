@@ -1,5 +1,5 @@
 import type { Lang, OpportunityLot } from "@/lib/types";
-import { formatMoney } from "@/lib/tender-presentation";
+import { formatMoney, sourceHref, verdictLabels } from "@/lib/tender-presentation";
 
 const text = {
   fr: {
@@ -26,7 +26,7 @@ const text = {
   },
 };
 
-export default function OpportunityLots({ lots, lang = "fr" }: { lots: OpportunityLot[]; lang?: Lang }) {
+export default function OpportunityLots({ lots, reference, lang = "fr" }: { lots: OpportunityLot[]; reference: string; lang?: Lang }) {
   const t = text[lang];
   return (
     <section className="space-y-3">
@@ -34,35 +34,34 @@ export default function OpportunityLots({ lots, lang = "fr" }: { lots: Opportuni
       {lots.length === 0 && <p className="text-sm text-muted">{t.pending}</p>}
       <div className="grid gap-3 md:grid-cols-2">
         {[...lots].sort((a, b) => Number(a.sector_status === "outside_sector") - Number(b.sector_status === "outside_sector")).map((lot) => {
-          if (lot.sector_status === "outside_sector") {
-            return <div key={lot.number} className="rounded-xl border border-line bg-paper p-4 text-sm text-muted">
-              <span className="font-semibold">{t.lot} {lot.number} · {t.outside}</span>
-              {lot.title && <p className="mt-1">{lot.title}</p>}
-            </div>;
-          }
+          const outside = lot.sector_status === "outside_sector";
           const fields = [
             ["estimate_mad", lot.estimate_mad == null ? t.pending : formatMoney(lot.estimate_mad, lang)],
             ["guarantee_mad", lot.guarantee_mad == null ? t.pending : lot.guarantee_mad === 0
               ? t.not_required : formatMoney(lot.guarantee_mad, lang)],
             ["execution", lot.execution ? [
               lot.execution.label,
-              lot.execution.starts_from ? t.serviceOrder : null,
+              lot.execution.starts_from,
             ].filter(Boolean).join(" · ") : t.pending],
           ] as const;
           return (
-            <article key={lot.number} className="min-w-0 space-y-3 rounded-xl border border-line bg-white p-4">
+            <article key={lot.number} className={`min-w-0 space-y-3 rounded-xl border border-line p-4 ${outside ? "bg-paper text-muted" : "bg-white"}`}>
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <p className="text-xs font-semibold text-greenbrand">{t.lot} {lot.number}</p>
                   <h3 className="mt-1 text-sm font-semibold text-ink">{lot.title || t.pending}</h3>
                 </div>
                 <p className="shrink-0 rounded-full bg-greenbg px-2 py-1 text-xs font-semibold text-greenbrand">
-                  {lot.match_score == null ? t.pending : t.match + " " + lot.match_score + "/100"}
+                  {outside ? t.outside : lot.match_score == null || !lot.verdict ? t.pending : t.match + " " + lot.match_score + "/100"}
                 </p>
               </div>
               {lot.verdict && <p className="text-sm text-ink">
-                <strong>{t[lot.verdict]}</strong>{lot.decision_reason && <> · {lot.decision_reason}</>}
+                <strong>{verdictLabels[lang][lot.verdict]}</strong>{lot.decision_reason && <> · {lot.decision_reason}</>}
               </p>}
+              {lot.qualification_source && <p className="text-xs text-muted">{t.qualifications} · <a className="text-greenbrand underline"
+                href={sourceHref(reference, lot.qualification_source.filename, lot.qualification_source.pages)}>
+                {[lot.qualification_source.filename, lot.qualification_source.article, lot.qualification_source.pages && t.page + " " + lot.qualification_source.pages].filter(Boolean).join(" · ")}
+              </a></p>}
               {!!lot.evidence_gaps?.length && <p className="text-xs font-semibold text-amberbrand">
                 {t.verify} · {lot.evidence_gaps.map((field) => t[field]).join(" · ")}
               </p>}
@@ -74,8 +73,10 @@ export default function OpportunityLots({ lots, lang = "fr" }: { lots: Opportuni
                       <dt className="text-xs text-muted">{t[key]}</dt>
                       <dd className="font-medium">{lot.conflicts?.includes(key) ? t.conflict : value}</dd>
                       {source && <dd className="break-words text-xs text-muted">
+                        {source.document && <a className="text-greenbrand underline" href={sourceHref(reference, source.document, source.page)}>
                         {source.document}{source.page ? " · " + t.page + " " + source.page : ""}
                         {source.article ? " · art. " + source.article : ""}
+                        </a>}
                       </dd>}
                     </div>
                   );

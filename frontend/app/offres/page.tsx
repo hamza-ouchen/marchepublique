@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api";
-import { decisionAmounts, formatDeadline, formatMoney, formatRegion } from "@/lib/tender-presentation";
+import { decisionAmounts, formatDeadline, formatMoney, formatRegion, sourceHref, verdictLabels } from "@/lib/tender-presentation";
 import { getAuth } from "@/app/lib";
 import BrandLoader from "@/app/brand-loader";
 import OpportunityLots from "@/components/opportunity-lots";
@@ -146,10 +146,11 @@ function sourceCaption(item: OpportunityAction, lang: Lang) {
   ].filter(Boolean).join(" · ");
 }
 
-function ActionCard({ item, lang, expanded = false }: { item: OpportunityAction; lang: Lang; expanded?: boolean }) {
+function ActionCard({ item, reference, lang, expanded = false }: { item: OpportunityAction; reference: string; lang: Lang; expanded?: boolean }) {
   const t = T[lang];
   const attention = item.status === "risk" || item.status === "verify";
   const source = sourceCaption(item, lang);
+  const href = item.source.filename ? sourceHref(reference, item.source.filename, item.source.pages) : item.source.url;
   const lines = item.action.split(" • ");
 
   return (
@@ -174,8 +175,7 @@ function ActionCard({ item, lang, expanded = false }: { item: OpportunityAction;
           {item.excerpt}
         </blockquote>
       )}
-      {!expanded && <p className="mt-3 break-words text-xs text-muted">{source}</p>}
-      {expanded && <p className="mt-2 break-words text-[11px] text-muted">{source}</p>}
+      <p className="mt-3 break-words text-xs text-muted">{href ? <a className="text-greenbrand underline" href={href}>{source}</a> : source}</p>
       {!expanded && attention && <span className="sr-only">{t.verifyShort}</span>}
     </article>
   );
@@ -355,7 +355,7 @@ export default function OfferDetailPage() {
                 <p className="mt-2 text-sm leading-relaxed text-muted">{o.buyer[lang] || o.buyer.fr}</p>
               )}
             </div>
-            <span className={`premium-chip !px-3 !py-1.5 !text-xs border ${verdict.color}`}>{verdict.label}</span>
+            <span className={`premium-chip !px-3 !py-1.5 !text-xs border ${verdict.color}`}>{verdictLabels[lang][score == null ? "pending" : o.verdict]}{scope}</span>
           </div>
 
           <dl className="mt-6 grid grid-cols-2 gap-x-5 gap-y-4 border-t border-line/80 pt-5 text-sm lg:grid-cols-4">
@@ -396,7 +396,7 @@ export default function OfferDetailPage() {
           </div>
           {decisions.length > 0 && (
             <div className="grid gap-3 xl:grid-cols-2">
-              {decisions.map((item, index) => <ActionCard key={index} item={item} lang={lang} />)}
+              {decisions.map((item, index) => <ActionCard reference={o.id} key={index} item={item} lang={lang} />)}
             </div>
           )}
         </section>
@@ -404,7 +404,7 @@ export default function OfferDetailPage() {
         <div className="grid items-start gap-7 lg:grid-cols-[minmax(0,1fr)_300px]">
           <div className="min-w-0 space-y-8 lg:col-start-1 lg:row-start-1">
             {o.multi_lot && (
-              <section id="lots" className="scroll-mt-24"><OpportunityLots lots={o.lots ?? []} lang={lang} /></section>
+              <section id="lots" className="scroll-mt-24"><OpportunityLots reference={o.id} lots={o.lots ?? []} lang={lang} /></section>
             )}
 
             <section id="exigences" className="scroll-mt-24 space-y-3">
@@ -417,7 +417,7 @@ export default function OfferDetailPage() {
                         {item.title}
                         <span className="ms-2 inline-block text-xs font-normal text-muted">{sourceCaption(item, lang)}</span>
                       </summary>
-                      <div className="px-4 pb-3"><ActionCard item={item} lang={lang} expanded /></div>
+                      <div className="px-4 pb-3"><ActionCard reference={o.id} item={item} lang={lang} expanded /></div>
                     </details>
                   ))}
                 </div>
@@ -430,7 +430,7 @@ export default function OfferDetailPage() {
               <h2 className={sectionTitle}>{t("checksTitle")}</h2>
               {checks.length > 0 && (
                 <div className="grid gap-3 xl:grid-cols-2">
-                  {checks.map((item, index) => <ActionCard key={index} item={item} lang={lang} />)}
+                  {checks.map((item, index) => <ActionCard reference={o.id} key={index} item={item} lang={lang} />)}
                 </div>
               )}
               {otherChecks.length > 0 && (
@@ -440,7 +440,7 @@ export default function OfferDetailPage() {
               )}
               {recommendations.length > 0 && (
                 <div className="grid gap-3 xl:grid-cols-2">
-                  {recommendations.map((item, index) => <ActionCard key={index} item={item} lang={lang} />)}
+                  {recommendations.map((item, index) => <ActionCard reference={o.id} key={index} item={item} lang={lang} />)}
                 </div>
               )}
               {checks.length === 0 && otherChecks.length === 0 && recommendations.length === 0 && (
@@ -454,7 +454,9 @@ export default function OfferDetailPage() {
                       <li className="py-3 text-sm" key={index}>
                         <p>{item.constat}</p>
                         <p className="mt-1 text-xs text-muted">
-                          {[item.reference, item.article, item.pages ? `${t("page")} ${item.pages}` : null].filter(Boolean).join(" · ")}
+                          {item.reference && /\.pdf$/i.test(item.reference) ? <a className="text-greenbrand underline" href={sourceHref(o.id, item.reference, item.pages)}>
+                            {[item.reference, item.article, item.pages && t("page") + " " + item.pages].filter(Boolean).join(" · ")}
+                          </a> : item.reference}
                         </p>
                       </li>
                     ))}
@@ -469,19 +471,11 @@ export default function OfferDetailPage() {
                 <ul className="premium-surface-flat divide-y divide-line/80">
                   {documents.map((doc, index) => (
                     <li key={index}>
-                      <button
-                        type="button"
-                        disabled={!!busy}
-                        onClick={() => void download("zip")}
-                        aria-label={`${t("zipButton")} — ${doc.filename}`}
-                        className="flex w-full items-center gap-3 px-4 py-4 text-left transition hover:bg-greenbg/60 disabled:opacity-60 sm:px-5"
-                      >
-                        <span className="premium-chip !rounded-md !px-2 !py-1 !text-[10px]">{doc.doc_type || "PIÈCE"}</span>
-                        <span className="min-w-0 flex-1 break-words text-sm font-semibold">{doc.filename}</span>
-                        <span className="shrink-0 text-xs font-semibold text-greenbrand">
-                          {busy === "zip" ? t("retrieving") : t("zipShort")}
-                        </span>
-                      </button>
+                      {/\.pdf$/i.test(doc.filename) ? <a className="block break-words p-4 text-sm font-semibold text-greenbrand underline" href={sourceHref(o.id, doc.filename)}>
+                        {doc.filename}
+                      </a> : <button type="button" disabled={!!busy} onClick={() => void download("zip")} className="p-4 text-sm text-greenbrand underline">
+                        {doc.filename} · {t("zipButton")}
+                      </button>}
                     </li>
                   ))}
                 </ul>
@@ -495,7 +489,7 @@ export default function OfferDetailPage() {
                     {sections.map((sec, index) => (
                       <li key={index} className="py-3">
                         <p className="text-sm font-semibold">{sec.titre || sec.numero || t("article")}</p>
-                        <p className="text-xs text-muted">{sec.filename}{sec.pages ? ` · ${sec.pages}` : ""}</p>
+                        <p className="text-xs text-muted"><a className="text-greenbrand underline" href={sourceHref(o.id, sec.filename, sec.pages)}>{sec.filename}{sec.pages ? ` · ${sec.pages}` : ""}</a></p>
                         <p className="mt-2 whitespace-pre-line text-sm leading-relaxed text-ink/80">{sec.texte}</p>
                       </li>
                     ))}

@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import ChatPanel from "@/components/chat-panel";
 import OpportunityLots from "@/components/opportunity-lots";
+import { sourceHref, verdictLabels } from "@/lib/tender-presentation";
 import { api } from "@/lib/api";
 import type { CompanyProfile, Opportunity } from "@/lib/types";
 import { clearAuth, getAuth } from "../lib";
@@ -32,7 +33,8 @@ type Opp = {
   publication_date?: string | null;
   amount: number | null;
   guarantee: number | null;
-  match_score: number;
+  match_score: number | null;
+  decision_reason?: string;
   multi_lot?: Opportunity["multi_lot"];
   lots?: Opportunity["lots"];
   best_lot?: Opportunity["best_lot"];
@@ -544,30 +546,12 @@ function toOpp(o: Opportunity): Opp {
   const sector = (o.sector in SECTORS ? o.sector : "services") as Opp["sector"];
   const statut: Status =
     o.status === "prep" || o.status === "submitted" || o.status === "lost" ? o.status : "study";
-  const lot = o.lots?.find((item) => item.number === o.best_lot);
-  const estimate = o.multi_lot ? lot?.estimate_mad : o.amount;
-  const risks = o.risks.flatMap((risk) => {
-    const key = risk.trim().toLocaleLowerCase("fr").replace(/[’']/g, "'").replace(/[.!]+$/, "");
-    if (key === "la comparaison des qualifications avec le profil de l'entreprise reste à établir") return [];
-    if (key === "vérifier la faisabilité du planning avec le conducteur de travaux") {
-      const execution = lot?.execution;
-      return execution?.label && (execution.days == null || execution.days < 60)
-        ? [`Délai publié pour le lot ${o.best_lot} · ${execution.label}. Confirmez les délais avec votre équipe.`]
-        : [];
-    }
-    if (key === "budget estimatif non confirmé dans le dossier officiel") {
-      return estimate != null && estimate > 0 ? [] : ["Montant estimatif non établi dans les pièces disponibles."];
-    }
-    return [risk];
-  });
   return {
     ...o,
     sector,
     city: REGION_LABELS[o.city] || o.city,
     status: statut,
     reasons: Array.from(new Set([o.decision_reason, ...o.reasons].filter((reason): reason is string => Boolean(reason)))),
-    risks: Array.from(new Set(risks)),
-    is_new: false,
   };
 }
 
@@ -793,20 +777,23 @@ export default function DashboardPage() {
     document.documentElement.dir = next === "ar" ? "rtl" : "ltr";
   }
 
-  function verdictPill(v: Verdict): { cls: string; label: string } {
+  function verdictPill(offer: Opp): { cls: string; label: string } {
+    const v = offer.verdict;
+    if (offer.multi_lot && offer.best_lot == null)
+      return { cls: "bg-paper text-muted border border-line", label: verdictLabels[lang].pending };
     if (v === "go")
       return {
         cls: "bg-greenbg text-greenbrand border border-greenbrand/20",
-        label: `✓ ${t("verdictGoPill")}`,
+        label: verdictLabels[lang].go,
       };
     if (v === "study")
       return {
         cls: "bg-amberbg text-amberbrand border border-amberbrand/20",
-        label: `! ${t("verdictStudyPill")}`,
+        label: verdictLabels[lang].study,
       };
     return {
       cls: "bg-redbg text-redbrand border border-redbrand/20",
-      label: `× ${t("verdictNogoPill")}`,
+      label: verdictLabels[lang].nogo,
     };
   }
 
@@ -838,7 +825,7 @@ export default function DashboardPage() {
     out.sort((a, b) =>
       sort === "deadline"
         ? (a.deadline || "9999").localeCompare(b.deadline || "9999")
-        : b.match_score - a.match_score,
+        : (b.match_score ?? -1) - (a.match_score ?? -1),
     );
     return out;
   }, [opps, kw, sector, city, verdict, otype, sort, lang]);
@@ -987,7 +974,7 @@ export default function DashboardPage() {
                   {notifs.map((n, i) => (
                     <div key={i} className="p-2 bg-paper/60 rounded border border-line/50">
                       <p className="font-semibold text-ink">
-                        {t("match")} {n.score}% — {n.title}
+                        {t("match")} {n.score == null ? "—" : n.score + "/100"} — {n.title}
                       </p>
                       <span className="text-[10px] text-muted">
                         {n.city} · {fmtDate(n.deadline, lang)}
@@ -1079,7 +1066,7 @@ export default function DashboardPage() {
 
   // ---------------------------------------------------------- opp card
   function oppCard(o: Opp) {
-    const pill = verdictPill(o.verdict);
+    const pill = verdictPill(o);
     return (
       <article
         key={o.id}
@@ -1117,7 +1104,7 @@ export default function DashboardPage() {
                     cx="50"
                     cy="50"
                     r="40"
-                    style={{ strokeDashoffset: ringOffset(o.match_score) }}
+                    style={{ strokeDashoffset: ringOffset(o.match_score ?? 0) }}
                   />
                 </svg>
                 <span className="absolute font-display font-bold text-sm text-ink">
@@ -1141,9 +1128,10 @@ export default function DashboardPage() {
             </div>
           </div>
 
-          {o.multi_lot ? <p className="mb-3 text-xs font-semibold text-greenbrand">
-            {lang === "ar" ? "المبلغ والضمان ومدة التنفيذ حسب الحصة" : "Montant, caution et délai par lot"}
-          </p> : <div className="grid grid-cols-2 gap-2 text-[11px] mb-3">
+          {o.multi_lot ? <details className="mb-3 text-xs">
+            <summary className="cursor-pointer font-semibold text-greenbrand">{lang === "ar" ? "مقارنة الحصص" : "Comparer les lots"}</summary>
+            <OpportunityLots reference={o.id} lots={o.lots ?? []} lang={lang} />
+          </details> : <div className="grid grid-cols-2 gap-2 text-[11px] mb-3">
             <div><span className="block text-muted">{t("keyBudget")}</span>{fmtMoney(o.amount, lang)}</div>
             <div><span className="block text-muted">{t("keyGuarantee")}</span>{fmtMoney(o.guarantee, lang)}</div>
           </div>}
@@ -1178,7 +1166,7 @@ export default function DashboardPage() {
               className="text-xs font-semibold text-greenbrand px-2 py-1.5 rounded border border-line hover:bg-paper disabled:opacity-50"
               type="button"
             >
-              {downloading === o.id ? "…" : lang === "fr" ? "Document" : "المستند"}
+              {downloading === o.id ? "…" : lang === "fr" ? "Dossier ZIP" : "ملف ZIP"}
             </button>
             <button
               onClick={() => toggleSave(o)}
@@ -1568,7 +1556,7 @@ export default function DashboardPage() {
     >
       <aside className="drawer-panel p-6">
         {activeOpp && (() => {
-          const pill = verdictPill(activeOpp.verdict);
+          const pill = verdictPill(activeOpp);
           const bd = activeOpp.breakdown || {};
           return (
             <div className="flex flex-col justify-between min-h-full">
@@ -1599,14 +1587,14 @@ export default function DashboardPage() {
                     <svg className="ring-svg w-full h-full" viewBox="0 0 100 100">
                       <circle className="ring-track" cx="50" cy="50" r="40" />
                       <circle className="ring-value" cx="50" cy="50" r="40"
-                        style={{ strokeDashoffset: ringOffset(activeOpp.match_score) }} />
+                        style={{ strokeDashoffset: ringOffset(activeOpp.match_score ?? 0) }} />
                     </svg>
                     <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
                       <span className="font-display font-bold text-xl text-ink leading-none">
                         {activeOpp.multi_lot && !activeOpp.best_lot ? "—" : activeOpp.match_score}
                       </span>
                       <span className="text-[8px] font-bold text-muted uppercase mt-0.5">
-                        {t("matchLabel")}
+                        {t("matchLabel")}{activeOpp.best_lot != null && (lang === "ar" ? " · الحصة " : " · lot ") + activeOpp.best_lot}
                       </span>
                     </div>
                   </div>
@@ -1615,12 +1603,12 @@ export default function DashboardPage() {
                       {pill.label}
                     </span>
                     <p className="text-xs text-muted leading-snug">
-                      {activeOpp.reasons.map((r) => t(r)).join(" ") || "—"}
+                      {activeOpp.decision_reason || activeOpp.reasons[0] || "—"}
                     </p>
                   </div>
                 </div>
 
-                {activeOpp.multi_lot && <OpportunityLots lots={activeOpp.lots ?? []} lang={lang} />}
+                {activeOpp.multi_lot && <OpportunityLots reference={activeOpp.id} lots={activeOpp.lots ?? []} lang={lang} />}
                 {!activeOpp.multi_lot && <div className="space-y-3">
                   <h3 className="text-xs font-bold text-ink uppercase tracking-wider border-b border-line pb-1">
                     {t("breakdownHeader")}
@@ -1647,8 +1635,10 @@ export default function DashboardPage() {
                 {activeOpp.citation?.reference && (
                   <p className="text-xs text-muted">
                     {lang === "fr" ? "Pièce citée" : "المستند المشار إليه"}{" · "}
-                    {activeOpp.citation.reference}
-                    {activeOpp.citation.pages && ` · p. ${activeOpp.citation.pages}`}
+                    {/\.pdf$/i.test(activeOpp.citation.reference)
+                      ? <a className="text-greenbrand underline" href={sourceHref(activeOpp.id, activeOpp.citation.reference, activeOpp.citation.pages)}>
+                          {[activeOpp.citation.reference, activeOpp.citation.article, activeOpp.citation.pages && "p. " + activeOpp.citation.pages].filter(Boolean).join(" · ")}
+                        </a> : activeOpp.citation.reference}
                   </p>
                 )}
                 <div className="grid grid-cols-2 gap-2 text-xs">
@@ -1714,9 +1704,12 @@ export default function DashboardPage() {
                 <div className="p-3 bg-paper/40 border border-line rounded text-xs space-y-1">
                   <span className="font-bold text-ink block">{t("officialSourceTitle")}</span>
                   <p className="text-[11px] text-muted">{t("officialSourceDesc")}</p>
-                  <span className="text-greenbrand font-bold text-xs inline-flex items-center gap-1 mt-1">
+                  {activeOpp.url && <a href={activeOpp.url} target="_blank" rel="noreferrer" className="text-greenbrand font-bold text-xs underline">
                     {t("openSourceBtn")} ↗
-                  </span>
+                  </a>}
+                  <button type="button" disabled={downloading !== null} onClick={() => downloadOriginal(activeOpp.id)} className="block text-greenbrand text-xs underline">
+                    {lang === "fr" ? "Télécharger le dossier officiel (ZIP)" : "تحميل الملف الرسمي (ZIP)"}
+                  </button>
                 </div>
               </div>
 

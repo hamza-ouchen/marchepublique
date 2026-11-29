@@ -39,3 +39,16 @@ def test_invalid_portal_payload_is_not_saved(monkeypatch):
     with pytest.raises(HTTPException) as error:
         opportunity_archive.load_dce_zip("REF", "portal-source")
     assert error.value.status_code == 502
+
+
+def test_source_pdf_selects_only_the_exact_unique_archive_member():
+    package = BytesIO()
+    with ZipFile(package, "w") as archive:
+        archive.writestr("pieces/AVIS FR.pdf", b"%PDF-1.7 avis")
+        archive.writestr("original/CPS.pdf", b"%PDF-1.7 v1")
+        archive.writestr("rectificatif/CPS.pdf", b"%PDF-1.7 v2")
+    assert opportunity_archive.pdf_from_dce(package.getvalue(), "AVIS_FR.pdf") == b"%PDF-1.7 avis"
+    for name in ("CPS.pdf", "avis.pdf", "../AVIS_FR.pdf"):
+        with pytest.raises(HTTPException) as error:
+            opportunity_archive.pdf_from_dce(package.getvalue(), name)
+        assert error.value.status_code == 404

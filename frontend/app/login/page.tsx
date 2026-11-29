@@ -76,6 +76,11 @@ const T: Record<Lang, Record<string, string>> = {
   },
 };
 
+function destination(role: string) {
+  const query = new URLSearchParams(window.location.search).get("source");
+  return query?.startsWith("?") ? "/source" + query : role === "admin" ? "/admin" : "/dashboard";
+}
+
 export default function LoginPage() {
   const [lang, setLang] = useState<Lang>("fr");
   const [email, setEmail] = useState("");
@@ -96,7 +101,7 @@ export default function LoginPage() {
 
     const auth = getAuth();
     if (auth) {
-      window.location.replace(auth.role === "admin" ? "/admin" : "/dashboard");
+      window.location.replace(destination(auth.role));
     }
   }, []);
 
@@ -127,7 +132,7 @@ export default function LoginPage() {
       setAuth({ token: data.token, role: data.role }, remember);
       setToast(t("success"));
       window.setTimeout(() => {
-        window.location.replace(data.role === "admin" ? "/admin" : "/dashboard");
+        window.location.replace(destination(data.role));
       }, 550);
     } catch (exc) {
       setError((exc as Error).message || t("loginFailed"));

@@ -238,7 +238,7 @@ def _confidence(tender: dict) -> tuple[str, dict]:
     return "faible", {"reason": "donnees_manquantes", "signals": sorted(map(str, signaux)), "missing": missing}
 
 
-VERSION = "2.5.0-local"
+VERSION = "2.6.0-local"
 
 
 def _known_guarantee(tender):
@@ -353,14 +353,8 @@ def _score_single(tender: dict, company: dict) -> dict | None:
     else:
         capacite = 0
 
-    if delai >= 60:
-        delai_pts = 10
-    elif delai >= 30:
-        delai_pts = 6
-    elif delai > 0:
-        delai_pts = 2
-    else:
-        delai_pts = 3          # non renseigné → neutre
+    # Disponibilité de la durée officielle. La capacité de livraison dépend du fournisseur.
+    delai_pts = 10 if delai > 0 else 3
 
     known_caution = _known_guarantee(tender)
     caution_status = guarantee_financial_status(known_caution, company.get("max_guarantee"))
@@ -393,7 +387,7 @@ def _score_single(tender: dict, company: dict) -> dict | None:
         }[caution_status]
         pertes.append(f"caution: {motif} (−{10 - caution_pts})")
     if delai_pts < 10:
-        pertes.append(f"delai: tendu (−{10 - delai_pts})")
+        pertes.append(f"delai: durée non établie (−{10 - delai_pts})")
     if qualifications == 0:
         pertes.append("qualifications: non renseignées ou manquantes (−15)")
     elif qualifications < 15:
@@ -456,8 +450,8 @@ def run_scoring(company_id: str, collect_date: str,
                 DELETE FROM scores
                 WHERE company_id = %s AND (calcule_le AT TIME ZONE 'Africa/Casablanca')::date = %s
                   AND algo_version <> %s
-                  AND (%s::text IS NULL OR reference = %s)
-            """, (company_id, collect_date, version, reference, reference))
+                  AND reference = ANY(%s)
+            """, (company_id, collect_date, version, [t["reference"] for t in tenders]))
             if all_open:
                 cur.execute("""
                     DELETE FROM scores

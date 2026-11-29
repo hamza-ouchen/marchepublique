@@ -136,14 +136,7 @@ def evaluate(tender, entreprise, sc, preuve, selected_lot=None):
     delai = _nombre(tender.get("delai_jours"))
     execution = (selected_lot or {}).get("execution") or {}
     duration = execution.get("label") or (f"{_jours(delai)} jours" if delai is not None else None)
-    if delai is None and execution.get("label"):
-        ctrl_delai = "risque"
-    elif delai is None or delai <= 0:
-        ctrl_delai = "inconnu"
-    elif delai < 60:
-        ctrl_delai = "risque"
-    else:
-        ctrl_delai = "ok"
+    ctrl_delai = "ok" if execution.get("label") or (delai is not None and delai > 0) else "inconnu"
 
     controles = {
         "caution_vs_capacite": ctrl_caution,
@@ -191,8 +184,7 @@ def evaluate(tender, entreprise, sc, preuve, selected_lot=None):
         evidence_reason,
         guarantee_summary(caution, plafond) if ctrl_caution == "inconnu" else None,
         "Montant estimatif ou capacité financière non établis." if ctrl_ice != "ok" else None,
-        f"Délai d’exécution publié · {duration}. Confirmez les délais avec votre équipe."
-        if ctrl_delai == "risque" else "Délai d’exécution non établi dans les pièces disponibles."
+        "Délai d’exécution non établi dans les pièces disponibles."
         if ctrl_delai == "inconnu" else None,
         "Les pièces disponibles ne permettent pas encore d’établir une décision favorable."
         if confiance != "eleve" else None,
@@ -246,7 +238,7 @@ def evaluate(tender, entreprise, sc, preuve, selected_lot=None):
             "constat": "Délai d'exécution non renseigné",
             "reference": "avis officiel et CCTP du dossier",
         })
-    elif ctrl_delai != "ok":
+    elif duration:
         execution_source = ((selected_lot or {}).get("sources", {}).get("execution") or [{}])[0]
         justifications.append({
             "constat": f"{prefix}Délai d’exécution publié · {duration}.",
@@ -274,8 +266,6 @@ def evaluate(tender, entreprise, sc, preuve, selected_lot=None):
             risques.append(evidence_reason)
         if ctrl_delai == "inconnu":
             risques.append("vérifier le délai d'exécution dans l'avis officiel et le CCTP")
-        if ctrl_delai == "risque":
-            risques.append(f"{prefix}Délai d’exécution publié · {duration}. Confirmez les délais avec votre équipe.")
         if extraction.get("penalty_text"):
             risques.append("pénalités de retard mentionnées : " + str(extraction["penalty_text"])[:160])
         if extraction.get("visit"):

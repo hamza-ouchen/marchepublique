@@ -1,8 +1,25 @@
 """Documented next steps for the decision to prepare a bid."""
 
 
-def _mad(value):
+def format_mad(value):
     return f"{value:,.2f}".replace(",", " ").replace(".", ",") + " MAD"
+
+
+def lot_risks(lot, company):
+    risks = []
+    for field, status, limit, label in [
+        ("estimate_mad", "budget_status", "budget_max", "L’estimation dépasse le budget cible"),
+        ("guarantee_mad", "guarantee_status", "max_guarantee", "La caution dépasse le plafond déclaré"),
+    ]:
+        amount, ceiling = lot.get(field), company.get(limit)
+        if lot.get(status) == "above" and amount is not None and ceiling is not None and amount > float(ceiling):
+            risks.append({"field": field, "text": f"{label} de {format_mad(amount - float(ceiling))}."})
+    qualification = (lot.get("factors") or {}).get("qualification_check") or {}
+    if qualification.get("status") == "missing" and qualification.get("missing"):
+        text = "Qualifications exigées absentes du profil déclaré : " + ", ".join(qualification["missing"]) + "."
+        sources = [q["source"] for q in qualification.get("sources", []) if q.get("source")]
+        risks.append({"field": "qualifications", "text": text, "source": sources[0] if len(sources) == 1 else None})
+    return risks
 
 
 def build_bid_actions(offer, company, requirements):
@@ -21,43 +38,15 @@ def build_bid_actions(offer, company, requirements):
                 "article": f"Article {source['article']}" if source.get("article") else None}
 
     lots = offer.get("lots") or []
-    execution_risks = {}
+    delivery_steps = {}
     for lot in lots:
         if lot.get("sector_status") == "outside_sector":
             continue
         number = lot["number"]
         label = f"Lot {number}"
-        guarantee_status, budget_status = lot.get("guarantee_status"), lot.get("budget_status")
-        guarantee = lot.get("guarantee_mad")
-        amount = lot.get("estimate_mad")
-        if guarantee_status == "above":
-            gap = guarantee - float(company["max_guarantee"])
-            add(f"{label} · Ne pas engager la préparation",
-                f"La caution publiée est de {_mad(guarantee)}, soit {_mad(gap)} au-dessus du plafond déclaré "
-                f"de {_mad(company['max_guarantee'])}. Obtenir une capacité révisée et confirmée par l’établissement "
-                "de garantie avant de reprendre la préparation.", lot_source(lot, "guarantee_mad"), "decision")
-        elif budget_status == "above":
-            add(f"{label} · Chiffrer avant de décider",
-                f"L’estimation publiée de {_mad(amount)} dépasse votre budget cible de {_mad(company['budget_max'])}. "
-                "Chiffrer les achats et l’exécution avant d’autoriser une exception à votre cible.",
-                lot_source(lot, "estimate_mad"), "decision")
-        elif guarantee_status in {"unknown", "capacity_unknown"} or budget_status in {"unknown", "below"}:
-            add(f"{label} · Décision en attente de chiffrage",
-                "Consolider les postes du bordereau et la marge attendue avant d’engager la préparation.",
-                lot_source(lot, "estimate_mad"), "decision")
-        elif lot.get("verdict") in (None, "go"):
-            text = ("Le dossier indique une dispense de caution." if guarantee_status == "not_required" else
-                    f"La caution de {_mad(guarantee)} est dans votre plafond de {_mad(company['max_guarantee'])}.")
-            add(f"{label} · Priorité à la préparation",
-                f"{text} L’estimation est dans votre budget cible. Confirmer les coûts, la conformité des articles "
-                "et la disponibilité fournisseur avant la décision de dépôt.",
-                lot_source(lot, "guarantee_mad"), "decision")
-        if budget_status == "above":
-            over = amount - float(company["budget_max"])
-            add(f"{label} · Risque de budget",
-                f"L’estimation dépasse la cible interne de {_mad(over)}. Comparer le coût réel, les frais et la marge "
-                "au budget que votre entreprise peut engager.", lot_source(lot, "estimate_mad"), "risk")
-        if guarantee_status == "unknown":
+        for risk in lot.get("documented_risks", []):
+            add(label, risk["text"], risk.get("source") or lot_source(lot, risk["field"]), "risk")
+        if lot.get("guarantee_status") == "unknown":
             add(f"{label} · Caution non établie",
                 "Aucune valeur utilisable ne permet de comparer la caution de ce lot au plafond de l’entreprise.",
                 lot_source(lot, "guarantee_mad"), "verify")
@@ -68,12 +57,11 @@ def build_bid_actions(offer, company, requirements):
                 term += " (point de départ : " + execution["starts_from"] + ")"
             source = lot_source(lot, "execution")
             key = (term, source.get("filename"), source.get("article"), source.get("pages"))
-            execution_risks.setdefault(key, (source, []))[1].append(str(number))
-    for (term, _, _, _), (source, numbers) in execution_risks.items():
+            delivery_steps.setdefault(key, (source, []))[1].append(str(number))
+    for (term, _, _, _), (source, numbers) in delivery_steps.items():
         label = ("Lot " if len(numbers) == 1 else "Lots ") + ", ".join(numbers)
-        add(f"{label} · Risque de disponibilité",
-            f"Le délai publié est de {term}. Demander des délais écrits aux fournisseurs et intégrer une marge "
-            "pour la livraison ou le remplacement des articles.", source, "risk")
+        add(f"{label} · Planifier l’exécution", f"Délai publié : {term}. "
+            "Comparer le calendrier de votre équipe au délai contractuel avant de déposer.", source)
 
     by_title = {item["title"]: item for item in requirements if item["status"] == "document"}
     technical = by_title.get("Documentation technique par article")
