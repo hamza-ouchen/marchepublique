@@ -20,6 +20,9 @@ _DOC_LOT_TITLE = re.compile(rf"^\s*[•–-]?[ \t]*{_LOT}[ \t]*[-–:.)|][ \t]*(
 _LOT_HEADING = re.compile(rf"^[ \t]*[•–-]?[ \t]*{_LOT}[ \t]*[:–.-]", re.M)
 _NUMBER = r"((?:\d{1,3}(?:[ .\u00a0\u202f]\d{3})+|\d+)(?:[,.]\d{1,2})?)"
 _AMOUNT = re.compile(rf"(?<!\d){_NUMBER}\s*(?:mad|dhs?|dirhams)\b", re.I)
+_WRAPPED_AMOUNT = re.compile(
+    r"(?<!\d)((?:\d{1,3}(?:(?:[ \t\r\n]+|\.)\d{3})+|\d+)(?:[,.]\d{1,2})?)\s*(?:mad|dhs?|dirhams)\b", re.I,
+)
 _CELL_AMOUNT = re.compile(rf"{_NUMBER}(?:\s*(?:mad|dhs?|dirhams))?(?:\s*(?:ttc|ht))?", re.I)
 _FIELDS = re.compile(
     r"(?P<estimate_mad>\bestimation\b|\bmontant (?:estimatif|previsionnel)\b)"
@@ -251,7 +254,7 @@ def _lot_terms_in_cps(raw, text, document):
         body = text[clause.start():clause.start() + 185]
         boundary = re.search(r"\bcaution(?:nement)? definitif\b|\n\s*[-•]|;", body)
         body = body[:boundary.start()] if boundary else body
-        if (amount := _AMOUNT.search(body.replace("\n", " "))) and not re.search(_LOT, body):
+        if (amount := _WRAPPED_AMOUNT.search(body)) and not re.search(_LOT, body):
             yield number, "guarantee_mad", _money(amount[1]), _source(
                 document, raw, clause.start(), raw[clause.start():clause.start() + amount.end()]
             )

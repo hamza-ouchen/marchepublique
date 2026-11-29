@@ -97,8 +97,8 @@ ARTICLE 11. Délai d’exécution des travaux
 Conformément à l’article 8 du CCAG-T, le délai global d’exécution des travaux est fixé à Trois (03)
 mois à compter du lendemain de la notification de l’ordre de service.
 ARTICLE 13. CAUTIONNEMENTS
-Le cautionnement provisoire est fixé à : 15
-000,00 Dhs
+Le cautionnement provisoire est fixé à : (15
+  000,00 Dhs)
 Le cautionnement définitif doit être constitué sous 20 jours.
 """}
     one, two = extract_lots(TENDER, [doc])
