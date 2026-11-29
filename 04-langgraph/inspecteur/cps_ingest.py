@@ -20,6 +20,17 @@ MAX_PDF_BYTES = 25 * 1024 * 1024   # 25 Mo
 MAX_PAGES = 200
 
 
+def _strip_nul(value: Any) -> Any:
+    """Remove NUL bytes that PostgreSQL text fields reject."""
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, dict):
+        return {key: _strip_nul(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_strip_nul(item) for item in value]
+    return value
+
+
 def ingest_cps(reference: str, pdf_bytes: bytes, *,
                source_url: str | None = None,
                doc_type: str = "CPS",
@@ -74,6 +85,9 @@ def ingest_cps(reference: str, pdf_bytes: bytes, *,
     # 5) Découpage en sections (precomputed in the process pool when provided)
     sections = (sections_result if sections_result is not None
                 else cps_extract.split_into_sections(info["text"]))
+    info = _strip_nul(info)
+    sections = _strip_nul(sections)
+    info["char_count"] = len(info["text"] or "")
 
     # 6) Statut final
     has_text = info["char_count"] >= cps_extract.MIN_TEXT_CHARS

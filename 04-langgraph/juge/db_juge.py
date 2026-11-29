@@ -105,11 +105,13 @@ def tender_by_reference(reference: str) -> dict[str, Any] | None:
 
 
 def entreprise_by_id(company_id: str) -> dict[str, Any] | None:
-    if company_id not in _CACHE:
-        with get_conn() as conn, conn.cursor() as cur:
-            cur.execute("SELECT * FROM company_matching_profiles WHERE company_id = %s", (company_id,))
-            _CACHE[company_id] = cur.fetchone()
-    return _CACHE[company_id]
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("""
+            SELECT p.*, c.max_guarantee
+            FROM company_matching_profiles p LEFT JOIN companies c USING (company_id)
+            WHERE p.company_id = %s
+        """, (company_id,))
+        return cur.fetchone()
 
 
 def write_verdicts(rows: list[dict[str, Any]]) -> None:

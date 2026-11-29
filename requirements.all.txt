@@ -1,0 +1,16 @@
+# Sou9na — dépendances production (API, agents A2A, MCP, scraping, PDF).
+fastapi>=0.115
+uvicorn[standard]>=0.30
+pydantic>=2.6
+httpx>=0.27
+requests>=2.31
+beautifulsoup4>=4.12,<5
+psycopg[binary]>=3.2
+psycopg_pool>=3.2
+python-dotenv>=1.0
+langgraph>=0.2.0
+mcp>=1.2,<2
+pypdf>=4.2
+fonttools>=4
+pytesseract>=0.3.13
+pdf2image>=1.17.0

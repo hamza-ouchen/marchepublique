@@ -40,3 +40,33 @@ offers_clean*.json
 portal_walk_state.json
 audit_map.jsonl
 cron_docs_status.json
+
+# Donnees locales, backups et artefacts lourds (jamais commites)
+/documents_offres_aomaroc/
+/db-backups/
+/portal-documents/
+/server-logs/
+/.opencode_status/
+/04-langgraph/inspecteur/_scrape_state/
+/02-backend/migrations/backup_pre_big_mods/
+/frontend/.next-before-*/
+/frontend/oracle-browser-*/
+/tenders-playwright-*/
+/*.csv
+/*.xlsx
+/*.html
+*.jsonl.*
+*.json.*
+/couverture-portail-*.json
+/marches-publics-verification-*.json
+/.debug_batch.py
+/.expiry-*
+/.marches-publics-*
+/.sou9na-*
+/Flow Matching - EveryAPI.json
+/offres-ouvertes-*.json
+/tenders-*.json
+/tenders_scraped*.json
+/selected-refs.txt
+/docker-compose.yml
+/.dockerignore

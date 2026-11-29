@@ -753,10 +753,9 @@ export default function DashboardPage() {
   async function downloadOriginal(reference: string) {
     setDownloading(reference);
     try {
-      const { url } = await api.opportunityDocument(reference);
-      window.location.assign(url);
-    } catch {
-      showToast(lang === "fr" ? "Document original indisponible." : "الملف الأصلي غير متاح.");
+      await api.downloadArchive(reference);
+    } catch (error) {
+      showToast(lang === "fr" && error instanceof Error ? error.message : "تعذّر تنزيل ملف ZIP.");
     } finally {
       setDownloading(null);
     }

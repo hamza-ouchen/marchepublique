@@ -1,6 +1,29 @@
 """Compare published lot amounts with the independently declared company limits."""
 
 
+def guarantee_financial_status(amount, limit):
+    if amount is None:
+        return "unknown"
+    if amount == 0:
+        return "not_required"
+    if limit is None:
+        return "capacity_unknown"
+    return "within" if amount <= float(limit) else "above"
+
+
+def guarantee_summary(amount, limit):
+    status = guarantee_financial_status(amount, limit)
+    if status == "unknown":
+        return "Montant du cautionnement provisoire non établi."
+    if status == "not_required":
+        return "Cautionnement provisoire non exigé."
+    label = f"Cautionnement provisoire de {amount:,.0f} MAD"
+    if status == "capacity_unknown":
+        return f"{label}. Plafond de cautionnement de l’entreprise non renseigné."
+    position = "dans" if status == "within" else "au-dessus de"
+    return f"{label}, {position} votre plafond de cautionnement de {limit:,.0f} MAD."
+
+
 def lot_financial_status(lot, company):
     estimate = lot.get("estimate_mad")
     guarantee = lot.get("guarantee_mad")
@@ -15,12 +38,5 @@ def lot_financial_status(lot, company):
             budget = "below"
         elif minimum is not None or maximum is not None:
             budget = "within"
-    if guarantee is None:
-        caution = "unknown"
-    elif guarantee == 0:
-        caution = "not_required"
-    elif guarantee_limit is None:
-        caution = "capacity_unknown"
-    else:
-        caution = "within" if guarantee <= float(guarantee_limit) else "above"
+    caution = guarantee_financial_status(guarantee, guarantee_limit)
     return {"budget_status": budget, "guarantee_status": caution}

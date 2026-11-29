@@ -11,8 +11,10 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import db_juge
+from lot_finance import guarantee_financial_status, guarantee_summary
 
 
 def _qualifications_ok(entreprise: dict[str, Any], tender: dict[str, Any]) -> tuple[str, list[str]]:
@@ -95,12 +97,15 @@ def juger(date_cible: str, company: str | None = None) -> dict[str, Any]:
     confiances = {"eleve": 0, "moyen": 0, "faible": 0}
     verdict_rows: list[dict[str, Any]] = []
     details = []
+    entreprises = {}
 
     for sc in scores:
         company_id = sc["company_id"]
         reference = sc["reference"]
         tender = db_juge.tender_by_reference(reference)
-        entreprise = db_juge.entreprise_by_id(company_id)
+        if company_id not in entreprises:
+            entreprises[company_id] = db_juge.entreprise_by_id(company_id)
+        entreprise = entreprises[company_id]
         if not tender or not entreprise:
             continue
         factors = _dict(sc.get("composantes"))
@@ -119,23 +124,12 @@ def juger(date_cible: str, company: str | None = None) -> dict[str, Any]:
         nb_documents = int(preuve.get("nb_documents") or 0)
         nb_sections = int(preuve.get("nb_sections") or 0)
 
-        # --- Contrôle 1 : caution vs capacité ---
-        caution = _nombre(tender.get("caution_mad"))
+        # Un zéro historique sans preuve d'exonération ne fixe pas le montant.
+        caution = selected_lot.get("guarantee_mad") if selected_lot else _nombre(tender.get("caution_mad"))
         capacite = _nombre(entreprise.get("capacite_mad"))
-        if selected_lot:
-            ctrl_caution = {"not_required": "ok", "within": "ok", "above": "ko"}.get(
-                selected_lot.get("guarantee_status"), "inconnu"
-            )
-        elif capacite is None or capacite <= 0:
-            ctrl_caution = "inconnu"
-        elif caution is None or caution <= 0:
-            ctrl_caution = "inconnu"
-        elif caution > capacite:
-            ctrl_caution = "ko"
-        elif caution > 0.5 * capacite:
-            ctrl_caution = "risque"
-        else:
-            ctrl_caution = "ok"
+        plafond = entreprise.get("max_guarantee")
+        caution_status = guarantee_financial_status(caution, plafond)
+        ctrl_caution = {"not_required": "ok", "within": "ok", "above": "ko"}.get(caution_status, "inconnu")
 
         # --- Contrôle 2 : ICE / attestations (proxy : montant vs capacité) ---
         montant = _nombre(tender.get("montant_mad"))
@@ -198,28 +192,14 @@ def juger(date_cible: str, company: str | None = None) -> dict[str, Any]:
         })
 
         # --- Justifications (≥ 1 citation) ---
+        evidence = ((selected_lot or {}).get("sources", {}).get("guarantee_mad") or [{}])[0]
+        prefix = f"Lot {selected_lot['number']} — " if selected_lot else ""
         justifications = [{
-            "constat": f"caution {_mad(caution)} vs capacité {_mad(capacite)}",
-            "reference": "décret 2-22-431, art. 12",
-        }] if not selected_lot else []
-        if selected_lot:
-            evidence = (selected_lot.get("sources", {}).get("guarantee_mad") or [{}])[0]
-            justifications.append({
-                "constat": f"Lot {selected_lot['number']} — caution "
-                           + ("non exigée" if selected_lot["guarantee_mad"] == 0 else _mad(caution)),
-                "reference": evidence.get("document") or "Avis officiel",
-                "pages": evidence.get("page"),
-            })
-        if ctrl_caution == "inconnu":
-            justifications.append({
-                "constat": "Caution ou capacité financière non vérifiée",
-                "reference": "avis officiel et décret 2-22-431, art. 12",
-            })
-        elif ctrl_caution != "ok":
-            justifications.append({
-                "constat": "Caution disproportionnée par rapport à la capacité financière",
-                "reference": "décret 2-22-431, art. 12",
-            })
+            "kind": "provisional_guarantee",
+            "constat": prefix + guarantee_summary(caution, plafond),
+            "reference": evidence.get("document") or "Avis officiel",
+            "pages": evidence.get("page"),
+        }]
         if ctrl_ice == "inconnu":
             justifications.append({
                 "constat": "Montant estimatif ou attestation de capacité non vérifié",
@@ -269,10 +249,8 @@ def juger(date_cible: str, company: str | None = None) -> dict[str, Any]:
         if verdict == "A_ETUDIER":
             if not has_doc:
                 risques.append("télécharger et analyser le dossier officiel (CPS / CCTP / additifs) avant décision")
-            if ctrl_caution == "inconnu":
-                risques.append("confirmer la caution et la capacité financière dans l'avis et les documents officiels")
-            if ctrl_caution == "risque":
-                risques.append("confirmer la caution provisoire auprès de la banque")
+            if caution_status in {"unknown", "capacity_unknown", "above"}:
+                risques.append(guarantee_summary(caution, plafond))
             if ctrl_ice == "inconnu":
                 risques.append("confirmer le montant estimatif et l'attestation de capacité dans le dossier officiel")
             if ctrl_ice == "risque":
@@ -290,10 +268,6 @@ def juger(date_cible: str, company: str | None = None) -> dict[str, Any]:
                 risques.append("pénalités de retard mentionnées : " + str(extraction["penalty_text"])[:160])
             if extraction.get("visit"):
                 risques.append("visite ou reconnaissance des lieux mentionnée : " + str(extraction["visit"])[:160])
-            if extraction.get("caution_mad") is None or (
-                not selected_lot and _nombre(extraction.get("caution_mad")) is None
-            ):
-                risques.append("caution non confirmée dans le dossier officiel")
             if _nombre(extraction.get("budget_mad")) is None:
                 risques.append("budget estimatif non confirmé dans le dossier officiel")
 

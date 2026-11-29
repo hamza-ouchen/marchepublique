@@ -56,6 +56,22 @@ function params(values: Record<string, string | number | boolean | undefined | n
   return encoded ? `?${encoded}` : "";
 }
 
+async function download(path: string, name: string, method = "GET") {
+  const response = await fetch(`${BASE_URL}${path}`, { method, headers: authorization() });
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new Error(typeof body?.detail === "string" ? body.detail : `Téléchargement indisponible (${response.status}).`);
+  }
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export const api = {
   profile() {
     return request<CompanyProfile>("/api/profile");
@@ -73,21 +89,14 @@ export const api = {
     return request<OpportunityDetail>(`/api/opportunity-detail${params({ reference })}`);
   },
 
+  downloadArchive(reference: string) {
+    const name = reference.replace(/[^a-zA-Z0-9_-]+/g, "-").slice(0, 100);
+    return download(`/api/opportunity-archive${params({ reference })}`, `dce-${name}.zip`, "POST");
+  },
+
   async downloadReport(reference: string): Promise<void> {
-    const response = await fetch(
-      `${BASE_URL}/api/opportunity-report${params({ reference })}`,
-      { headers: authorization() },
-    );
-    if (!response.ok) throw new Error(`Erreur ${response.status}`);
-    const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `sou9na-rapport-${reference.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 60)}.pdf`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
+    const name = reference.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 60);
+    return download(`/api/opportunity-report${params({ reference })}`, `sou9na-rapport-${name}.pdf`);
   },
 
   dashboard(companyId?: string, date?: string) {

@@ -20,6 +20,7 @@ const SANS_PREFIXE = [
 ];
 
 const nextConfig = {
+  experimental: { proxyTimeout: 240_000 },
   async rewrites() {
     return {
       // La landing premium (design éditorial) est servie à la racine.

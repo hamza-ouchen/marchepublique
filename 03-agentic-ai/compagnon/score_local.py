@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "02-backend"))
 sys.path.insert(0, str(ROOT / "04-langgraph"))
 from inspecteur.tender_lots import extract_lots, is_multi_lot  # noqa: E402
-from lot_finance import lot_financial_status  # noqa: E402
+from lot_finance import guarantee_financial_status, lot_financial_status  # noqa: E402
 _env = ROOT / "02-backend" / ".env"
 for _l in _env.read_text(encoding="utf-8").splitlines():
     _l = _l.strip()
@@ -305,22 +305,11 @@ def _score_single(tender: dict, company: dict) -> dict | None:
     else:
         delai_pts = 3          # non renseigné → neutre
 
-    if tender.get("_lot_scope"):
-        guarantee_limit = company.get("max_guarantee")
-        if tender.get("caution_mad") is None or (caution_mad > 0 and guarantee_limit is None):
-            caution_pts = 5
-        else:
-            caution_pts = 10 if caution_mad <= float(guarantee_limit or 0) else 0
-    elif caution_mad <= 0 or cap <= 0:
-        caution_pts = 5        # non renseigné → neutre
-    elif caution_mad <= 0.1 * cap:
-        caution_pts = 10
-    elif caution_mad <= 0.3 * cap:
-        caution_pts = 7
-    elif caution_mad <= 0.5 * cap:
-        caution_pts = 4
-    else:
-        caution_pts = 0
+    known_caution = caution_mad if caution_mad > 0 or (
+        tender.get("_lot_scope") and tender.get("caution_mad") == 0
+    ) else None
+    caution_status = guarantee_financial_status(known_caution, company.get("max_guarantee"))
+    caution_pts = {"within": 10, "not_required": 10, "above": 0}.get(caution_status, 5)
 
     req = set(map(str, as_list(tender.get("qualifications_exigees"))))
     ent = set(map(str, as_list(company.get("qualifications"))))
@@ -352,7 +341,12 @@ def _score_single(tender: dict, company: dict) -> dict | None:
     elif capacite < 20:
         pertes.append(f"capacite: partielle (−{20 - capacite})")
     if caution_pts < 10:
-        pertes.append(f"caution: élevée (−{10 - caution_pts})")
+        motif = {
+            "above": "au-dessus du plafond de cautionnement",
+            "capacity_unknown": "plafond de cautionnement non renseigné",
+            "unknown": "montant non établi",
+        }[caution_status]
+        pertes.append(f"caution: {motif} (−{10 - caution_pts})")
     if delai_pts < 10:
         pertes.append(f"delai: tendu (−{10 - delai_pts})")
     if qualifications == 0:

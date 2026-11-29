@@ -20,8 +20,10 @@ from app.tools.storage import sign_download
 
 from canaux_locaux import trace  # noqa: E402
 from bid_decision import build_bid_actions
-from lot_finance import lot_financial_status
+from lot_finance import guarantee_financial_status, guarantee_summary, lot_financial_status
 from opportunity_actions import build_actions
+from opportunity_archive import load_dce_zip
+from opportunity_title import display_title
 from inspecteur.tender_lots import is_multi_lot
 
 routeur = APIRouter(prefix="/api")
@@ -107,7 +109,36 @@ _LEGACY_CHECKLIST = {
     "vérifier le délai d'exécution dans l'avis officiel et le cctp",
     "vérifier le délai de livraison ou d’exécution avec l’équipe chargée du lot",
     "confirmer la caution et la capacité financière dans l'avis et les documents officiels",
+    "confirmer la caution provisoire auprès de la banque",
+    "caution non confirmée dans le dossier officiel",
 }
+
+
+def _display_justifications(row, company, lot=None, *, multi_lot=False):
+    verified = []
+    for item in _objet(row.get("justifications"), []) or []:
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("constat") or "").casefold()
+        if item.get("kind") == "provisional_guarantee" or (
+            text.startswith("caution ") and (
+                "vs capacité" in text or "capacité financière" in text
+            )
+        ) or re.match(r"lot \d+ — caution ", text):
+            continue
+        verified.append(item)
+    if row.get("offer_type") == "bon_de_commande" or (multi_lot and lot is None):
+        return verified
+    amount = lot.get("guarantee_mad") if lot else (_nombre(row.get("caution_mad")) or None)
+    if lot is None and amount is None:
+        return verified
+    evidence = ((lot or {}).get("sources", {}).get("guarantee_mad") or [{}])[0]
+    prefix = f"Lot {lot['number']} — " if lot else ""
+    return [{
+        "constat": prefix + guarantee_summary(amount, (company or {}).get("max_guarantee")),
+        "reference": evidence.get("document") or "Avis officiel",
+        "pages": evidence.get("page"),
+    }, *verified]
 
 
 def _conseil(row: dict[str, Any], opportunite: dict[str, Any]) -> str:
@@ -126,13 +157,9 @@ def _conseil(row: dict[str, Any], opportunite: dict[str, Any]) -> str:
 def _opportunite(row: dict[str, Any], company: dict[str, Any] | None = None) -> dict[str, Any]:
     controles = _objet(row.get("controles"), {})
     composantes = _objet(row.get("composantes"), {})
-    justifs = _objet(row.get("justifications"), []) or []
-    citation = next((item for item in justifs
-                     if isinstance(item, dict) and (item.get("pages") or item.get("source_url"))), None)
-    raisons = [j.get("constat") for j in justifs
-               if isinstance(j, dict) and j.get("constat")][:3]
-    risques = [risk for risk in (_objet(row.get("risques_a_verifier"), []) or [])
-               if str(risk).casefold() not in _LEGACY_CHECKLIST]
+    risques = [str(risk) for risk in (_objet(row.get("risques_a_verifier"), []) or [])
+               if str(risk).casefold() not in _LEGACY_CHECKLIST
+               and not str(risk).startswith(("Cautionnement provisoire", "Montant du cautionnement provisoire"))]
     if row.get("offer_type") == "bon_de_commande":
         risques = [
             risk for risk in risques
@@ -166,17 +193,26 @@ def _opportunite(row: dict[str, Any], company: dict[str, Any] | None = None) -> 
         lots = refreshed
     best = next((item for item in lots if item.get("number") == composantes.get("best_lot")
                  and item.get("match_score") is not None), None)
+    justifs = _display_justifications(row, company, best, multi_lot=multi_lot)
+    citation = next((item for item in justifs if item.get("pages") or item.get("source_url")), None)
+    raisons = [item["constat"] for item in justifs if item.get("constat")][:3]
     if best:
-        if best.get("guarantee_mad") is not None:
-            risques = [r for r in risques if r != "caution non confirmée dans le dossier officiel"]
         if best.get("estimate_mad") is not None:
             risques = [r for r in risques if r != "budget estimatif non confirmé dans le dossier officiel"]
+    single_status = None
+    if not multi_lot and row.get("offer_type") != "bon_de_commande":
+        amount = _nombre(row.get("caution_mad")) or None
+        limit = (company or {}).get("max_guarantee")
+        single_status = guarantee_financial_status(amount, limit)
+        if single_status == "above":
+            risques.append(guarantee_summary(amount, limit))
     lot_analysis_pending = multi_lot and best is None
     if lot_analysis_pending:
         risques = []
         raisons = []
         citation = None
     reference_officielle = row.get("reference_officielle") or reference
+    title = display_title(row.get("objet") or reference_officielle)
     opportunity_type = {
         "bon_de_commande": "bon_commande",
         "consultation": "consultation",
@@ -184,7 +220,7 @@ def _opportunite(row: dict[str, Any], company: dict[str, Any] | None = None) -> 
     return {
         "id": reference,
         "source_ref": reference_officielle,
-        "title": {"fr": row.get("objet") or reference_officielle, "ar": row.get("objet") or reference_officielle},
+        "title": {"fr": title, "ar": title},
         "buyer": {"fr": row.get("organisme") or "", "ar": row.get("organisme") or ""},
         "city": row.get("region") or "",
         "sector": _secteur_ui(row.get("secteur")),
@@ -195,6 +231,7 @@ def _opportunite(row: dict[str, Any], company: dict[str, Any] | None = None) -> 
         "publication_date": str(row["date_publication"]) if row.get("date_publication") else None,
         "amount": None if multi_lot else _nombre(row.get("montant_mad")),
         "guarantee": None if multi_lot else _nombre(row.get("caution_mad")),
+        "guarantee_status": single_status,
         "match_score": row["match_total"],
         "multi_lot": multi_lot,
         "lots": lots,
@@ -352,6 +389,25 @@ def opportunity_document(response: Response, reference: str = Query(min_length=1
     raise HTTPException(404, "Document indisponible")
 
 
+@routeur.post("/opportunity-archive")
+def opportunity_archive(reference: str = Query(min_length=1, max_length=512),
+                        scope: str | None = Depends(_company_scope)) -> Response:
+    rows = db_cps.query(
+        """SELECT t.source_url FROM tenders t WHERE t.reference = %s
+           AND (%s::text IS NULL OR EXISTS (
+               SELECT 1 FROM scores s WHERE s.reference = t.reference AND s.company_id = %s
+           ))""", (reference, scope, scope),
+    )
+    if not rows:
+        raise HTTPException(404, "Dossier indisponible")
+    content = load_dce_zip(reference, rows[0]["source_url"])
+    name = re.sub(r"[^a-zA-Z0-9_-]+", "-", reference).strip("-")[:100] or "consultation"
+    return Response(content, media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="dce-{name}.zip"',
+        "Cache-Control": "private, no-store",
+    })
+
+
 def _detail_opportunite(reference: str, scope: str | None) -> dict[str, Any]:
     """Dossier complet d'une opportunité documentée, cadré sur l'entreprise."""
     sql = """
@@ -429,7 +485,8 @@ def _detail_opportunite(reference: str, scope: str | None) -> dict[str, Any]:
         ORDER BY sec.id LIMIT 40
         """, (reference,),
     )
-    justifications = _objet(row.get("justifications"), []) or []
+    best = next((l for l in opportunite["lots"] if l["number"] == opportunite["best_lot"]), None)
+    justifications = _display_justifications(row, company, best, multi_lot=opportunite["multi_lot"])
     extraction = _objet(row.get("extraction"), {}) or {}
     points = list(opportunite["risks"])
     actions = build_actions(opportunite, sections, _objet(row.get("controles"), {}), documents)

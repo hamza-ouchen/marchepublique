@@ -71,7 +71,9 @@ def build_actions(offer: dict, sections: list[dict], controls: dict, documents=(
             "action": "La fiche du produit proposé et sa disponibilité ne sont pas établies par l’avis. La conformité et la capacité de livraison restent à confirmer côté entreprise.",
             "source": notice,
         })
-    elif lots and any(lot.get("guarantee_status") == "capacity_unknown" for lot in lots):
+    elif offer.get("guarantee_status") == "capacity_unknown" or any(
+        lot.get("guarantee_status") == "capacity_unknown" for lot in lots
+    ):
         actions.append({
             "status": "verify",
             "title": "Capacité de cautionnement de l’entreprise",

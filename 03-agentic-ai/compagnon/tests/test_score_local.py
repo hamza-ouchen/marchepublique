@@ -51,6 +51,13 @@ def test_full_evidence_allows_high_match():
     assert resultat["composantes"]["confiance"] == "eleve"
 
 
+def test_single_lot_caution_is_independent_of_budget():
+    tender = dict(TENDER, caution_mad=10_000)
+    for limit, points in [(None, 5), (0, 0), (7_000, 0), (10_000, 10)]:
+        result = score_local.score(tender, dict(COMPAGNIE, capacite_mad=600_000, max_guarantee=limit))
+        assert result["composantes"]["caution"] == points
+
+
 def test_digital_equipment_and_aerial_survey_are_not_it_maintenance():
     assert score_local.score(
         dict(TENDER, secteur="fournitures",

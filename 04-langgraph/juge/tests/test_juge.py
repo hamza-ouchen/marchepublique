@@ -21,7 +21,7 @@ TENDER = {
                    "signals": ["caution", "budget"], "quality": "riche"},
 }
 ENTREPRISE = {"company_id": "EXPLEO-IT-001", "capacite_mad": 5_000_000,
-              "qualifications": ["Q1"]}
+              "max_guarantee": 60_000, "qualifications": ["Q1"]}
 ABSENT = object()
 
 
@@ -86,6 +86,17 @@ def test_go_when_all_controls_are_green(monkeypatch):
     rapport = juge.juger("2026-11-23", "EXPLEO-IT-001")
     assert rapport["go"] == 1
     assert ecrits[0]["verdict"] == "GO"
+
+
+@pytest.mark.parametrize(("plafond", "expected"), [(None, "inconnu"), (0, "ko"), (7_000, "ko"), (10_000, "ok")])
+def test_caution_single_lot_uses_guarantee_limit(monkeypatch, plafond, expected):
+    ecrits = _installer(monkeypatch, 85, "eleve", True, tender=_tender(caution_mad=10_000),
+                       entreprise={**ENTREPRISE, "capacite_mad": 600_000, "max_guarantee": plafond})
+    juge.juger("2026-11-23", "EXPLEO-IT-001")
+    verdict = ecrits[0]
+    assert verdict["controles"]["caution_vs_capacite"] == expected
+    caution = next(item for item in verdict["justifications"] if item.get("kind") == "provisional_guarantee")
+    assert "10,000 MAD" in caution["constat"] and "600,000 MAD" not in caution["constat"]
 
 
 @pytest.mark.parametrize("valeur", [0, None, ABSENT])

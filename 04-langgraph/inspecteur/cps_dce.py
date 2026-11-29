@@ -132,12 +132,19 @@ def fetch_dce_zip(session: requests.Session, dce_page_url: str) -> bytes:
         raise DceError("formulaire DCE refusé (completeDownload absent)")
     f2 = _parse_form(r2.text)
     f2["PRADO_POSTBACK_TARGET"] = _COMPLETE_BTN
-    r3 = session.post(dce_page_url, data=f2, timeout=180)
-    if r3.status_code != 200 or not r3.content:
-        raise DceError("téléchargement DCE vide")
-    ctype = (r3.headers.get("Content-Type") or "").lower()
-    if "zip" in ctype or r3.content[:4] == b"PK\x03\x04":
-        return r3.content
+    with session.post(dce_page_url, data=f2, timeout=180, stream=True) as r3:
+        if r3.status_code != 200:
+            raise DceError(f"téléchargement DCE HTTP {r3.status_code}")
+        limit = min(config.MAX_ZIP_BYTES, 80 * 1024 * 1024)
+        content = bytearray()
+        for chunk in r3.iter_content(64 * 1024):
+            if len(content) + len(chunk) > limit:
+                raise DceError("archive DCE trop volumineuse")
+            content.extend(chunk)
+            if len(content) >= 4 and content[:4] != b"PK\x03\x04":
+                raise DceError("réponse non ZIP après completeDownload")
+        if content[:4] == b"PK\x03\x04":
+            return bytes(content)
     raise DceError("réponse non ZIP après completeDownload")
 
 
