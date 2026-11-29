@@ -7,6 +7,7 @@ import { getAuth } from "../lib";
 export default function SourcePage() {
   const [file, setFile] = useState({ reference: "", filename: "", page: "" });
   const [url, setUrl] = useState("");
+  const [pdf, setPdf] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [ar, setAr] = useState(false);
@@ -28,9 +29,11 @@ export default function SourcePage() {
     }
     let active = true;
     let objectUrl = "";
-    api.sourcePdf(reference, filename).then((blob) => {
+    api.sourceFile(reference, filename).then((blob) => {
       if (!active) return;
-      if (blob.type !== "application/pdf") throw new Error("Pièce PDF indisponible.");
+      const isPdf = blob.type === "application/pdf";
+      if (!isPdf && !blob.type.startsWith("application/vnd.openxmlformats-officedocument.")) throw new Error("Pièce individuelle indisponible.");
+      setPdf(isPdf);
       objectUrl = URL.createObjectURL(blob);
       setUrl(objectUrl + (/^[1-9]\d*$/.test(page) ? "#page=" + page : ""));
     }).catch((err: Error) => { if (active) setError(err.message); });
@@ -48,7 +51,8 @@ export default function SourcePage() {
       <h1 className="font-semibold"><bdi>{file.reference} · {file.filename}</bdi>{file.page && ` · ${ar ? "ص." : "p."} ${file.page}`}</h1>
       {url && <a className="text-greenbrand underline" download={file.filename} href={url}>{ar ? "تحميل الوثيقة" : "Télécharger la pièce"}</a>}
     </header>
-    {url ? <iframe src={url} title={file.filename} className="w-full flex-1" /> :
+    {url && pdf ? <iframe src={url} title={file.filename} className="w-full flex-1" /> : url ?
+      <p className="p-4 text-sm text-muted">{ar ? "الوثيقة الأصلية جاهزة للتحميل." : "La pièce originale est prête à télécharger."}</p> :
       <section className="space-y-3 p-4">
         <p role="status">{error || (ar ? "جارٍ فتح الوثيقة…" : "Ouverture de la pièce…")}</p>
         {error && file.reference && <button className="text-greenbrand underline" type="button" disabled={busy} onClick={archive}>

@@ -56,9 +56,15 @@ def _valid_zip(content):
     return content
 
 
-def pdf_from_dce(content: bytes, filename: str) -> bytes:
-    """Return an unambiguous cited PDF from an already authorized DCE download."""
-    if filename.casefold().endswith(".pdf"):
+_PIECE_TYPES = {".pdf": "application/pdf",
+                ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}
+
+
+def piece_from_dce(content: bytes, filename: str) -> tuple[bytes, str]:
+    """Return a uniquely identified supported original from the authorized archive."""
+    extension = PurePosixPath(filename).suffix.lower()
+    if extension in _PIECE_TYPES:
         try:
             with ZipFile(BytesIO(content)) as archive:
                 members = []
@@ -68,8 +74,13 @@ def pdf_from_dce(content: bytes, filename: str) -> bytes:
                         members.append(entry)
                 if len(members) == 1 and members[0].file_size <= _MAX_ZIP:
                     data = archive.read(members[0])
-                    if data.lstrip().startswith(b"%PDF-"):
-                        return data
+                    if extension == ".pdf" and data.lstrip().startswith(b"%PDF-"):
+                        return data, _PIECE_TYPES[extension]
+                    if extension in {".docx", ".xlsx"}:
+                        main = "word/document.xml" if extension == ".docx" else "xl/workbook.xml"
+                        with ZipFile(BytesIO(data)) as office:
+                            if main in office.namelist() and "[Content_Types].xml" in office.namelist():
+                                return data, _PIECE_TYPES[extension]
         except (BadZipFile, RuntimeError, ValueError):
             pass
     raise HTTPException(404, "Pièce individuelle indisponible. Consultez le dossier ZIP.")

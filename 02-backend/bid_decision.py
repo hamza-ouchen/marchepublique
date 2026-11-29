@@ -5,6 +5,48 @@ def format_mad(value):
     return f"{value:,.2f}".replace(",", " ").replace(".", ",") + " MAD"
 
 
+def review_focus(verdict, budget, guarantee, qualification, gaps, *, pending=False, order=False):
+    """Which question should a bid manager resolve first? Independent from the Match."""
+    if pending:
+        return "lot_scope"
+    if not order and guarantee == "above":
+        return "guarantee_limit"
+    if verdict == "nogo":
+        return "blocking"
+    if budget == "above":
+        return "budget_limit"
+    if not order and guarantee in {"unknown", "capacity_unknown"}:
+        return "guarantee_document" if guarantee == "unknown" else "guarantee_profile"
+    if qualification in {"document_unknown", "missing", "profile_unknown"}:
+        return "qualifications"
+    if "quantities" in gaps:
+        return "quantities"
+    if "checklist" in gaps:
+        return "checklist"
+    return "prepare" if verdict == "go" else "costing"
+
+
+def historical_reason(focus, amount, guarantee, budget_status, guarantee_status):
+    facts = []
+    if amount is not None and budget_status == "within":
+        facts.append(f"L’estimation de {format_mad(amount)} entre dans votre budget cible.")
+    if guarantee and guarantee_status == "within":
+        facts.append(f"La caution de {format_mad(guarantee)} respecte votre plafond déclaré.")
+    action = {
+        "qualifications": "Les justificatifs de qualification restent à rapprocher des exigences du règlement.",
+        "budget_limit": "L’estimation dépasse votre budget cible. Chiffrez les postes avant d’engager votre équipe.",
+        "guarantee_limit": "La caution dépasse le plafond déclaré par votre entreprise.",
+        "guarantee_document": "Le montant de la caution ou sa dispense reste à établir dans le dossier.",
+        "guarantee_profile": "Renseignez votre plafond de caution pour établir votre capacité à soumissionner.",
+        "blocking": "Le dernier verdict est défavorable. Identifiez le critère bloquant dans les pièces avant de mobiliser votre équipe.",
+        "quantities": "Les quantités par article restent à établir pour chiffrer l’offre.",
+        "checklist": "La liste des pièces exigées reste à établir dans le règlement.",
+        "prepare": "Le dernier verdict est favorable. Préparez le chiffrage et les justificatifs avant dépôt.",
+        "costing": "Le calcul enregistré ne détaille pas tous les critères. Établissez le coût de revient avant de décider.",
+    }
+    return " ".join([*facts, action[focus]])
+
+
 def lot_risks(lot, company):
     risks = []
     for field, status, limit, label in [

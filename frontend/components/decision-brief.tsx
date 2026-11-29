@@ -1,0 +1,59 @@
+import { decisionAmounts, formatDeadline, formatMoney, sourceHref, verdictLabels } from "@/lib/tender-presentation";
+import type { Lang, Opportunity, OpportunityDetail, ReviewFocus } from "@/lib/types";
+
+const tasks: Record<ReviewFocus, Record<Lang, string>> = {
+  lot_scope: { fr: "Délimiter les lots qui correspondent à votre activité", ar: "حدّد الحصص المرتبطة بنشاط الشركة" },
+  guarantee_limit: { fr: "Obtenir un accord de garantie avant d’engager des frais", ar: "احصل على موافقة الضمان قبل تحمّل مصاريف التحضير" },
+  blocking: { fr: "Isoler le point bloquant avant d’engager l’équipe", ar: "حدّد المانع قبل تكليف الفريق بالتحضير" },
+  budget_limit: { fr: "Chiffrer les postes avant d’autoriser un dépassement", ar: "احسب تكلفة البنود قبل الموافقة على تجاوز الميزانية المستهدفة" },
+  guarantee_document: { fr: "Établir le montant de la caution dans l’avis", ar: "استخرج مبلغ الضمان المؤقت من الإعلان" },
+  guarantee_profile: { fr: "Renseigner le plafond de garantie de l’entreprise", ar: "أدخل سقف الضمان الذي تستطيع الشركة توفيره" },
+  qualifications: { fr: "Rapprocher les justificatifs de l’entreprise des conditions du RC", ar: "طابق إثباتات الشركة مع شروط نظام الاستشارة" },
+  quantities: { fr: "Relever les quantités du bordereau avant de demander les prix", ar: "استخرج كميات جدول الأثمان قبل طلب عروض المورّدين" },
+  checklist: { fr: "Établir la liste des pièces à déposer à partir du règlement", ar: "حدّد وثائق الإيداع المطلوبة في نظام الاستشارة" },
+  prepare: { fr: "Préparer le chiffrage et réunir les justificatifs de dépôt", ar: "حضّر العرض المالي واجمع وثائق الإيداع" },
+  costing: { fr: "Chiffrer le coût de revient et la marge avant de déposer", ar: "احسب التكلفة والهامش قبل اتخاذ قرار الإيداع" },
+};
+
+export function nextTask(o: Opportunity, lang: Lang) {
+  return tasks[o.review?.focus ?? (o.verdict === "go" ? "prepare" : o.verdict === "nogo" ? "blocking" : "costing")][lang];
+}
+
+export default function DecisionBrief({ offer: o, lang, analysis }: { offer: Opportunity; lang: Lang; analysis?: OpportunityDetail["analysis"] }) {
+  const ar = lang === "ar";
+  const money = (value: number | null | undefined) => formatMoney(value, lang);
+  const { estimate, guarantee, exempt } = decisionAmounts(o);
+  const source = analysis?.priority_source;
+  const condition = analysis?.actions?.find(item => item.status === "document" && item.title === "Pénalités de retard prévues par le dossier");
+  const review = o.review;
+  const scope = o.best_lot == null ? "" : (ar ? " · الحصة " : " · Lot ") + o.best_lot;
+  const reason = o.decision_reason || o.reasons[0];
+  const score = o.multi_lot && !o.best_lot ? null : o.match_score;
+  const confidence = {faible: ar ? "منخفضة" : "faible", moyen: ar ? "متوسطة" : "moyenne", eleve: ar ? "مرتفعة" : "élevée"}[o.confidence];
+  return <div className="decision-brief">
+    <section className="review-lead">
+      <div className="review-line"><span className="review-label">{ar ? "رأي Sou9na" : "Avis Sou9na"}{scope}</span>
+        {score != null && <span className="review-match">{ar ? "المطابقة" : "Match"} <bdi>{score}/100</bdi></span>}</div>
+      <h2>{verdictLabels[lang][score == null ? "pending" : o.verdict]}</h2>
+      {reason && <p dir="auto">{reason}</p>}
+      <small>{ar ? "الثقة في التحليل" : "Confiance de l’analyse"} · {confidence}{review?.historical && (ar ? " · تقييم سابق" : " · score historique")}</small>
+    </section>
+    <dl className="review-figures">
+      <div><dt>{ar ? "التقدير الرسمي" : "Estimation"}{scope}</dt><dd>{estimate == null ? (ar ? "غير محدّد" : "Non établie") : money(estimate)}</dd>
+      {review?.budget_max != null && <small>{ar ? "الحد الأعلى المستهدف" : "Cible maximale"} · {money(review.budget_max)}</small>}</div>
+      <div><dt>{ar ? "الضمان المؤقت" : "Caution provisoire"}{scope}</dt><dd>{exempt ? (ar ? "غير مطلوب" : "Non exigée") : guarantee == null ? (ar ? "غير محدّد" : "Non établie") : money(guarantee)}</dd>
+      {review?.guarantee_limit != null && <small>{ar ? "سقف ضمان الشركة" : "Plafond de garantie"} · {money(review.guarantee_limit)}</small>}</div>
+      <div><dt>{ar ? "آخر أجل للإيداع" : "Clôture du dépôt"}</dt><dd>{formatDeadline(o.deadline, o.deadline_time, lang)}</dd></div>
+    </dl>
+    <section className="review-next"><span className="review-label">{ar ? "الخطوة التالية" : "Prochaine action"}</span>
+      <h3>{nextTask(o,lang)}</h3>
+      {source?.filename && <a className="evidence-anchor" href={sourceHref(o.id,source.filename,source.pages)}>
+        {[source.filename, source.article, source.pages && (ar ? "ص. " : "p. ") + source.pages].filter(Boolean).join(" · ")} ↗</a>}
+    </section>
+    {condition && <details className="clause-detail"><summary>{ar ? "شرط التأخر في التنفيذ" : "Clause en cas de retard"}</summary>
+      <blockquote dir="auto">{condition.action}</blockquote>
+      {condition.source.filename && <a className="evidence-anchor" href={sourceHref(o.id,condition.source.filename,condition.source.pages)}>
+        {[condition.source.filename,condition.source.article,condition.source.pages && "p. "+condition.source.pages].filter(Boolean).join(" · ")} ↗</a>}
+    </details>}
+  </div>;
+}

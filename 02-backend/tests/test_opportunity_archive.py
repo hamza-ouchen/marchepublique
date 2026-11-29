@@ -47,8 +47,22 @@ def test_source_pdf_selects_only_the_exact_unique_archive_member():
         archive.writestr("pieces/AVIS FR.pdf", b"%PDF-1.7 avis")
         archive.writestr("original/CPS.pdf", b"%PDF-1.7 v1")
         archive.writestr("rectificatif/CPS.pdf", b"%PDF-1.7 v2")
-    assert opportunity_archive.pdf_from_dce(package.getvalue(), "AVIS_FR.pdf") == b"%PDF-1.7 avis"
+    assert opportunity_archive.piece_from_dce(package.getvalue(), "AVIS_FR.pdf") == (b"%PDF-1.7 avis", "application/pdf")
     for name in ("CPS.pdf", "avis.pdf", "../AVIS_FR.pdf"):
         with pytest.raises(HTTPException) as error:
-            opportunity_archive.pdf_from_dce(package.getvalue(), name)
+            opportunity_archive.piece_from_dce(package.getvalue(), name)
         assert error.value.status_code == 404
+
+
+def test_cited_word_source_keeps_its_original_format():
+    word, package = BytesIO(), BytesIO()
+    with ZipFile(word, "w") as doc:
+        doc.writestr("word/document.xml", "<document/>")
+        doc.writestr("[Content_Types].xml", "<Types/>")
+    with ZipFile(package, "w") as archive:
+        archive.writestr("consultation/Reglement ENSEM.docx", word.getvalue())
+        archive.writestr("invalid.docx", b"not an office document")
+    data, mime = opportunity_archive.piece_from_dce(package.getvalue(), "Reglement_ENSEM.docx")
+    assert data == word.getvalue() and mime.endswith("wordprocessingml.document")
+    with pytest.raises(HTTPException):
+        opportunity_archive.piece_from_dce(package.getvalue(), "invalid.docx")

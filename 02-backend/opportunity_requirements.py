@@ -263,6 +263,8 @@ def build_requirements(offer, documents, *, qualifications=None):
                 if folded(text) not in seen_clauses:
                     seen_clauses.add(folded(text))
                     action = _item(offer, title, text, *source, content)
+                    if _ELIGIBILITY.search(key):
+                        action.update(category="eligibility", lot=file_lot)
                     if _SUBMISSION.search(key):
                         action.update(category="submission", lot=file_lot)
                     actions.append(action)

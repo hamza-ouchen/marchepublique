@@ -1,4 +1,6 @@
 export type Lang = "fr" | "ar";
+export type ReviewFocus = "lot_scope" | "guarantee_limit" | "blocking" | "budget_limit" | "guarantee_document" |
+  "guarantee_profile" | "qualifications" | "quantities" | "checklist" | "prepare" | "costing";
 export type Verdict = "go" | "study" | "nogo";
 export type Status = "study" | "prep" | "submitted" | "lost";
 
@@ -55,6 +57,7 @@ export type OpportunityLot = {
 };
 
 export type Opportunity = {
+  review?: { focus: ReviewFocus; budget_min: number | null; budget_max: number | null; guarantee_limit: number | null; historical: boolean };
   id: string;
   source_ref: string;
   title: Record<Lang, string>;
@@ -112,6 +115,7 @@ export type OpportunityDetail = {
   date: string;
   opportunity: Opportunity;
   analysis: {
+    priority_source?: { filename?: string | null; article?: string | null; pages?: string | number | null } | null;
     summary: string;
     recommendations: string[];
     advice: string;

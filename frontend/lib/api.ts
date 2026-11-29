@@ -87,7 +87,7 @@ async function fetchFile(path: string, method: string) {
 }
 
 export const api = {
-  sourcePdf(reference: string, filename: string) {
+  sourceFile(reference: string, filename: string) {
     return fetchFile(`/api/opportunity-archive${params({ reference, filename })}`, "POST");
   },
   profile() {
@@ -131,7 +131,8 @@ export const api = {
 
   save(companyId: string, reference: string, saved: boolean) {
     return request<{ reference: string; saved: boolean }>(
-      `/api/opportunities/${encodeURIComponent(reference)}/save${params({
+      `/api/opportunity-save${params({
+        reference,
         company_id: companyId,
         saved,
       })}`,
@@ -146,12 +147,8 @@ export const api = {
     note?: string,
   ) {
     return request<{ reference: string }>(
-      `/api/opportunities/${encodeURIComponent(reference)}${params({
-        company_id: companyId,
-        statut: statut ? statusToBackend(statut) : undefined,
-        note,
-      })}`,
-      { method: "PATCH" },
+      `/api/opportunity-follow-up${params({ company_id: companyId, reference })}`,
+      { method: "PATCH", body: JSON.stringify({ statut: statut ? statusToBackend(statut) : undefined, note }) },
     );
   },
 

@@ -102,6 +102,18 @@ def test_outside_sector_is_unscored():
     assert lots[1]["match_score"] is None
 
 
+def test_historical_single_lot_has_an_actionable_review_without_inventing_a_verdict():
+    row = {"reference": "11/ENSEM/2026", "match_total": 72, "verdict": "A_ETUDIER",
+           "montant_mad": 301800, "caution_mad": 4000, "composantes": {"qualifications": 0},
+           "controles": {"qualifications": "inconnu", "_confiance": "moyen"}}
+    offer = _opportunite(row, PROFILE)
+    assert offer["review"]["historical"] and offer["review"]["focus"] == "qualifications"
+    assert "301 800" in offer["decision_reason"] and "4 000" in offer["decision_reason"]
+    assert offer["verdict"] == "study" and offer["match_score"] == 72
+    assert _opportunite({**row, "caution_mad": 0}, PROFILE)["guarantee_status"] == "unknown"
+    assert _opportunite({**row, "caution_mad": 20000}, PROFILE)["review"]["focus"] == "guarantee_limit"
+
+
 def test_65iuh2c_per_lot_decision_overrides_stale_summary():
     from bid_decision import build_bid_actions
 

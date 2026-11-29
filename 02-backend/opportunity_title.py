@@ -30,7 +30,7 @@ def display_title(value):
 
 
 def short_title(title, limit=84):
-    scope = re.split(r"\s+(?:au profit (?:de|du|des)|pour le compte (?:de|du|des)|destin[ée]e?s? (?:à|a|au|aux))\b",
+    scope = re.split(r"\s+(?:au profit (?:de|du|des|l(?=[’']))|pour le compte (?:de|du|des)|destin[ée]e?s? (?:à|a|au|aux))\b",
                      title, maxsplit=1, flags=re.I)[0].rstrip(" ,;:-")
     if len(scope) <= limit:
         return scope

@@ -23,10 +23,10 @@ from app.tools.storage import sign_download
 from app.config import APP_URL
 
 from canaux_locaux import trace  # noqa: E402
-from bid_decision import build_bid_actions, format_mad, lot_risks
+from bid_decision import build_bid_actions, format_mad, historical_reason, lot_risks, review_focus
 from lot_finance import guarantee_financial_status, guarantee_summary, lot_financial_status
 from opportunity_actions import build_actions
-from opportunity_archive import load_dce_zip, pdf_from_dce
+from opportunity_archive import load_dce_zip, piece_from_dce
 from opportunity_title import display_title, short_title
 from inspecteur.tender_lots import is_multi_lot, repair_stored_guarantee
 
@@ -280,9 +280,10 @@ def _opportunite(row: dict[str, Any], company: dict[str, Any] | None = None) -> 
                if not estimate_known or risk.strip().casefold().rstrip(".") not in estimate_warnings]
     single_status = None
     if not multi_lot and row.get("offer_type") != "bon_de_commande":
-        amount = 0 if composantes.get("guarantee_status") == "not_required" else _nombre(row.get("caution_mad"))
+        raw = _nombre(row.get("caution_mad"))
+        amount = raw if raw is not None and raw > 0 else 0 if composantes.get("guarantee_status") == "not_required" else None
         limit = (company or {}).get("max_guarantee")
-        single_status = composantes.get("guarantee_status") or guarantee_financial_status(amount, limit)
+        single_status = guarantee_financial_status(amount, limit)
         if single_status == "above" and not decision_reason:
             risques.append(guarantee_summary(amount, limit))
     lot_analysis_pending = multi_lot and best is None
@@ -293,8 +294,21 @@ def _opportunite(row: dict[str, Any], company: dict[str, Any] | None = None) -> 
     elif multi_lot:
         risques = [risk["text"] for risk in best["documented_risks"]]
     verdict = best["verdict"] if best else "study" if lot_analysis_pending else _VERDICT.get(row.get("verdict"), "study")
-    decision_reason = (best["decision_reason"] if best else "Analyse par lot en attente de recalcul." if lot_analysis_pending else decision_reason
-                       or "La décision détaillée sera disponible après le recalcul.")
+    profile = company or {}
+    per_lot = best or {}
+    guarantee = per_lot.get("guarantee_mad") if multi_lot else amount if single_status else None
+    finances = lot_financial_status({"estimate_mad": estimate if estimate_known else None, "guarantee_mad": guarantee}, profile)
+    factors = per_lot.get("factors") or composantes
+    qualification = (factors.get("qualification_check") or {}).get("status")
+    if qualification is None and controles.get("qualifications") == "inconnu":
+        qualification = "document_unknown"
+    gaps = (factors.get("confiance_detail") or {}).get("missing") or []
+    focus = review_focus(verdict, finances["budget_status"], finances["guarantee_status"], qualification, gaps,
+                         pending=lot_analysis_pending, order=row.get("offer_type") == "bon_de_commande")
+    stored_reason = per_lot.get("decision_reason") or decision_reason
+    decision_reason = ("Les données disponibles ne permettent pas de recommander un lot. Comparez leurs périmètres dans le DCE."
+                       if lot_analysis_pending else stored_reason or historical_reason(
+                           focus, estimate, guarantee, finances["budget_status"], finances["guarantee_status"]))
     reference_officielle = row.get("reference_officielle") or reference
     title = display_title(row.get("objet") or reference_officielle)
     if multi_lot:
@@ -317,9 +331,12 @@ def _opportunite(row: dict[str, Any], company: dict[str, Any] | None = None) -> 
         "publication_time": str(row["heure_publication"])[:5] if row.get("heure_publication") else None,
         "publication_date": str(row["date_publication"]) if row.get("date_publication") else None,
         "amount": None if multi_lot else _nombre(row.get("montant_mad")),
-        "guarantee": None if multi_lot else 0 if single_status == "not_required" else _nombre(row.get("caution_mad")),
+        "guarantee": None if multi_lot else guarantee,
         "guarantee_status": single_status,
-        "budget_status": (best or composantes).get("budget_status"),
+        "budget_status": finances["budget_status"],
+        "review": {"focus": focus, "budget_min": _nombre(profile.get("budget_min")),
+                   "budget_max": _nombre(profile.get("budget_max")), "guarantee_limit": _nombre(profile.get("max_guarantee")),
+                   "historical": not stored_reason and not lot_analysis_pending},
         "match_score": best["match_score"] if best else None if multi_lot else row["match_total"],
         "multi_lot": multi_lot,
         "lots": lots,
@@ -495,8 +512,10 @@ def opportunity_archive(reference: str = Query(min_length=1, max_length=512),
         raise HTTPException(404, "Dossier indisponible")
     content = load_dce_zip(reference, rows[0]["source_url"])
     if filename:
-        return Response(pdf_from_dce(content, filename), media_type="application/pdf",
-                        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+        data, media_type = piece_from_dce(content, filename)
+        return Response(data, media_type=media_type, headers={"Cache-Control": "private, no-store",
+                        "Content-Disposition": "inline" if media_type == "application/pdf" else "attachment",
+                        "X-Content-Type-Options": "nosniff"})
     name = re.sub(r"[^a-zA-Z0-9_-]+", "-", reference).strip("-")[:100] or "consultation"
     return Response(content, media_type="application/zip", headers={
         "Content-Disposition": f'attachment; filename="dce-{name}.zip"',
@@ -588,6 +607,18 @@ def _detail_opportunite(reference: str, scope: str | None) -> dict[str, Any]:
     points = list(opportunite["risks"])
     actions = build_actions(opportunite, sections, _objet(row.get("controles"), {}), documents)
     bid_actions = build_bid_actions(opportunite, company, actions)
+    focus = opportunite["review"]["focus"]
+    priority_source = None
+    if focus == "qualifications":
+        priority_source = (best or {}).get("qualification_source") or next((
+            item["source"] for item in actions if item.get("category") == "eligibility"
+            and item.get("lot") in (None, opportunite["best_lot"])
+        ), None)
+    elif best and focus in {"budget_limit", "guarantee_limit"}:
+        field = "estimate_mad" if focus == "budget_limit" else "guarantee_mad"
+        evidence = next(iter(best.get("sources", {}).get(field, [])), {})
+        if evidence.get("document"):
+            priority_source = {"filename": evidence["document"], "pages": evidence.get("page"), "article": evidence.get("article")}
     penalty = next((item for item in actions if item["title"] == "Pénalités de retard prévues par le dossier"), None)
     if penalty:
         points = [point for point in points if not point.startswith("pénalités de retard mentionnées")]
@@ -608,6 +639,7 @@ def _detail_opportunite(reference: str, scope: str | None) -> dict[str, Any]:
             "evidence": justifications,
             "actions": bid_actions + actions,
             "score_note": score_note,
+            "priority_source": priority_source,
         },
         "documents": [{
             "filename": d.get("filename") or "Document du dossier",
@@ -809,6 +841,7 @@ def _require_scored(reference: str, company_id: str) -> None:
         raise HTTPException(404, "Opportunité indisponible pour cette entreprise")
 
 
+@routeur.post("/opportunity-save")
 @routeur.post("/opportunities/{reference}/save")
 def save_opportunity(reference: str, company_id: str = Query(...),
                      saved: bool = Query(True),
@@ -830,6 +863,7 @@ def save_opportunity(reference: str, company_id: str = Query(...),
     return {"reference": reference, "saved": saved}
 
 
+@routeur.patch("/opportunity-follow-up")
 @routeur.patch("/opportunities/{reference}")
 def update_opportunity(reference: str, company_id: str = Query(...),
                        patch: OpportunityPatch | None = None,

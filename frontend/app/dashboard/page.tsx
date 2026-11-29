@@ -5,10 +5,10 @@
 // Données de démonstration, bilingue FR/AR avec bascule RTL.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import OpportunityReview from "@/components/opportunity-review";
 import ChatPanel from "@/components/chat-panel";
-import OpportunityLots from "@/components/opportunity-lots";
-import { sourceHref, verdictLabels } from "@/lib/tender-presentation";
+import TenderCard from "@/components/tender-card";
+import { formatDate as fmtDate, formatRegion, opportunityHref } from "@/lib/tender-presentation";
 import { api } from "@/lib/api";
 import type { CompanyProfile, Opportunity } from "@/lib/types";
 import { clearAuth, getAuth } from "../lib";
@@ -19,39 +19,7 @@ type Lang = "fr" | "ar";
 type Verdict = "go" | "study" | "nogo";
 type Status = "study" | "prep" | "submitted" | "lost";
 
-type Opp = {
-  id: string;
-  source_ref: string;
-  title: Record<Lang, string>;
-  buyer: Record<Lang, string>;
-  city: string;
-  sector: keyof typeof SECTORS;
-  opportunity_type: "appel_offres" | "bon_commande" | "consultation";
-  deadline: string;
-  deadline_time?: string | null;
-  publication_time?: string | null;
-  publication_date?: string | null;
-  amount: number | null;
-  guarantee: number | null;
-  match_score: number | null;
-  decision_reason?: string;
-  multi_lot?: Opportunity["multi_lot"];
-  lots?: Opportunity["lots"];
-  best_lot?: Opportunity["best_lot"];
-  verdict: Verdict;
-  risks: string[];
-  reasons: string[];
-  recommendations?: string[];
-  advice?: string;
-  confidence?: Opportunity["confidence"];
-  citation?: Opportunity["citation"];
-  breakdown: Record<string, number>;
-  saved: boolean;
-  status: Status;
-  note: string;
-  url: string | null;
-  is_new: boolean;
-};
+type Opp = Opportunity & { sector: keyof typeof SECTORS };
 
 const SECTORS = {
   it: { fr: "Informatique", ar: "المعلوميات" },
@@ -354,194 +322,6 @@ const T: Record<Lang, Record<string, string>> = {
 };
 
 // ------------------------------------------------------------------ mock data
-const OPPS: Opp[] = [
-  {
-    id: "o1",
-    source_ref: "SO-2026-001",
-    title: {
-      fr: "Maintenance et évolution d'une plateforme de gestion",
-      ar: "صيانة وتطوير منصة للتدبير",
-    },
-    buyer: { fr: "Organisme acheteur fictif A", ar: "جهة شراء افتراضية أ" },
-    city: "Casablanca",
-    sector: "it",
-    opportunity_type: "appel_offres",
-    deadline: "2026-11-24",
-    amount: 450000,
-    guarantee: 9000,
-    match_score: 92,
-    verdict: "go",
-    risks: ["riskDeadline", "riskDocs"],
-    reasons: ["reasonGo"],
-    breakdown: { sector: 95, keywords: 90, region: 100, size: 80, history: 85 },
-    saved: true,
-    status: "prep",
-    note: "Relancer l'équipe technique pour le CPS.",
-    url: null,
-    is_new: true,
-  },
-  {
-    id: "o2",
-    source_ref: "SO-2026-002",
-    title: {
-      fr: "Réhabilitation d'un bâtiment administratif",
-      ar: "إعادة تأهيل مبنى إداري",
-    },
-    buyer: { fr: "Maître d'ouvrage fictif B", ar: "صاحب مشروع افتراضي ب" },
-    city: "Rabat",
-    sector: "btp",
-    opportunity_type: "appel_offres",
-    deadline: "2026-11-29",
-    amount: 1850000,
-    guarantee: 37000,
-    match_score: 74,
-    verdict: "study",
-    risks: ["riskGuarantee", "riskQualification"],
-    reasons: ["reasonStudy"],
-    breakdown: { sector: 88, keywords: 72, region: 85, size: 62, history: 60 },
-    saved: true,
-    status: "study",
-    note: "",
-    url: null,
-    is_new: true,
-  },
-  {
-    id: "o3",
-    source_ref: "SO-2026-003",
-    title: {
-      fr: "Fourniture de matériel de bureau",
-      ar: "توريد معدات مكتبية",
-    },
-    buyer: { fr: "Établissement public fictif C", ar: "مؤسسة عمومية افتراضية ج" },
-    city: "Tanger",
-    sector: "fournitures",
-    opportunity_type: "bon_commande",
-    deadline: "2026-12-02",
-    amount: 220000,
-    guarantee: null,
-    match_score: 48,
-    verdict: "nogo",
-    risks: ["riskDocs"],
-    reasons: ["reasonNo"],
-    breakdown: { sector: 55, keywords: 42, region: 70, size: 68, history: 25 },
-    saved: false,
-    status: "study",
-    note: "",
-    url: null,
-    is_new: false,
-  },
-  {
-    id: "o4",
-    source_ref: "SO-2026-004",
-    title: {
-      fr: "Maintenance des équipements techniques",
-      ar: "صيانة التجهيزات التقنية",
-    },
-    buyer: { fr: "Service acheteur fictif D", ar: "مصلحة شراء افتراضية د" },
-    city: "Marrakech",
-    sector: "services",
-    opportunity_type: "appel_offres",
-    deadline: "2026-12-06",
-    amount: 680000,
-    guarantee: 13600,
-    match_score: 83,
-    verdict: "go",
-    risks: ["riskVisit"],
-    reasons: ["reasonGo"],
-    breakdown: { sector: 91, keywords: 82, region: 76, size: 85, history: 80 },
-    saved: true,
-    status: "submitted",
-    note: "Dossier déposé le 18/11.",
-    url: null,
-    is_new: true,
-  },
-  {
-    id: "o5",
-    source_ref: "SO-2026-005",
-    title: {
-      fr: "Étude d'optimisation des processus",
-      ar: "دراسة لتحسين المساطر",
-    },
-    buyer: { fr: "Institution fictive E", ar: "مؤسسة افتراضية هـ" },
-    city: "Agadir",
-    sector: "conseil",
-    opportunity_type: "consultation",
-    deadline: "2026-12-11",
-    amount: null,
-    guarantee: null,
-    match_score: 68,
-    verdict: "study",
-    risks: ["riskPayment", "riskDocs"],
-    reasons: ["reasonStudy"],
-    breakdown: { sector: 82, keywords: 69, region: 65, size: 70, history: 54 },
-    saved: false,
-    status: "study",
-    note: "",
-    url: null,
-    is_new: false,
-  },
-  {
-    id: "o6",
-    source_ref: "SO-2026-006",
-    title: {
-      fr: "Prestations de support informatique",
-      ar: "خدمات الدعم المعلوماتي",
-    },
-    buyer: { fr: "Organisme fictif F", ar: "هيئة افتراضية و" },
-    city: "Casablanca",
-    sector: "it",
-    opportunity_type: "appel_offres",
-    deadline: "2026-12-18",
-    amount: 520000,
-    guarantee: 10400,
-    match_score: 77,
-    verdict: "study",
-    risks: ["riskQualification"],
-    reasons: ["reasonStudy"],
-    breakdown: { sector: 88, keywords: 80, region: 95, size: 58, history: 70 },
-    saved: false,
-    status: "study",
-    note: "",
-    url: null,
-    is_new: false,
-  },
-];
-
-const RING_LEN = 251.2;
-const ringOffset = (score: number) =>
-  RING_LEN - (Math.max(0, Math.min(100, score)) * RING_LEN) / 100;
-
-function fmtDate(d: string | null | undefined, lang: Lang): string {
-  if (!d) return "—";
-  const date = new Date(d.length === 10 ? `${d}T12:00:00` : d);
-  if (isNaN(date.getTime())) return d;
-  return new Intl.DateTimeFormat(lang === "fr" ? "fr-MA" : "ar-MA", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  }).format(date);
-}
-
-function fmtMoney(n: number | null, lang: Lang): string {
-  if (n == null) return T[lang].notProvided;
-  return new Intl.NumberFormat(lang === "fr" ? "fr-MA" : "ar-MA", {
-    style: "currency",
-    currency: "MAD",
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(n);
-}
-
-// ---------------------------------------------------------- API -> UI
-const REGION_LABELS: Record<string, string> = {
-  "casa-settat": "Casablanca-Settat",
-  "tanger-tetouan-alhoceima": "Tanger-Tétouan-Al Hoceïma",
-  "souss-massa": "Souss-Massa",
-  "rabat-sale-kenitra": "Rabat-Salé-Kénitra",
-  "marrakech-safi": "Marrakech-Safi",
-  "fes-meknes": "Fès-Meknès",
-};
-
 function toOpp(o: Opportunity): Opp {
   const sector = (o.sector in SECTORS ? o.sector : "services") as Opp["sector"];
   const statut: Status =
@@ -549,7 +329,7 @@ function toOpp(o: Opportunity): Opp {
   return {
     ...o,
     sector,
-    city: REGION_LABELS[o.city] || o.city,
+    city: formatRegion(o.city),
     status: statut,
     reasons: Array.from(new Set([o.decision_reason, ...o.reasons].filter((reason): reason is string => Boolean(reason)))),
   };
@@ -557,7 +337,7 @@ function toOpp(o: Opportunity): Opp {
 
 // ------------------------------------------------------------------ page
 export default function DashboardPage() {
-  const router = useRouter();
+  const [savingId,setSavingId] = useState<string | null>(null);
   const [lang, setLang] = useState<Lang>("fr");
   const [tab, setTab] = useState<"feed" | "dossiers" | "profile" | "alerts">("feed");
   const [opps, setOpps] = useState<Opp[]>([]);
@@ -584,6 +364,10 @@ export default function DashboardPage() {
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
+    const language = localStorage.getItem("sou9na-lang") === "ar" ? "ar" : "fr";
+    setLang(language);
+    document.documentElement.lang = language;
+    document.documentElement.dir = language === "ar" ? "rtl" : "ltr";
     const auth = getAuth();
     if (!auth) {
       window.location.href = "/login";
@@ -773,31 +557,11 @@ export default function DashboardPage() {
   function toggleLang() {
     const next: Lang = lang === "fr" ? "ar" : "fr";
     setLang(next);
+    localStorage.setItem("sou9na-lang",next);
     document.documentElement.lang = next;
     document.documentElement.dir = next === "ar" ? "rtl" : "ltr";
   }
 
-  function verdictPill(offer: Opp): { cls: string; label: string } {
-    const v = offer.verdict;
-    if (offer.multi_lot && offer.best_lot == null)
-      return { cls: "bg-paper text-muted border border-line", label: verdictLabels[lang].pending };
-    if (v === "go")
-      return {
-        cls: "bg-greenbg text-greenbrand border border-greenbrand/20",
-        label: verdictLabels[lang].go,
-      };
-    if (v === "study")
-      return {
-        cls: "bg-amberbg text-amberbrand border border-amberbrand/20",
-        label: verdictLabels[lang].study,
-      };
-    return {
-      cls: "bg-redbg text-redbrand border border-redbrand/20",
-      label: verdictLabels[lang].nogo,
-    };
-  }
-
-  // ---------------------------------------------------------- dérivés
   const sectors = useMemo(
     () => Array.from(new Set(opps.map((o) => o.sector))),
     [opps],
@@ -858,15 +622,15 @@ export default function DashboardPage() {
   );
 
   // ---------------------------------------------------------- actions
-  function toggleSave(o: Opp) {
-    const prochain = !o.saved;
-    setOpps((prev) =>
-      prev.map((x) => (x.id === o.id ? { ...x, saved: prochain } : x)),
-    );
-    showToast(prochain ? t("savedToast") : t("removedToast"));
-    void api.save(companyId, o.id, prochain).catch((err: Error) => {
-      showToast(err.message);
-    });
+  async function toggleSave(o: Opp) {
+    if (savingId) return;
+    setSavingId(o.id);
+    try {
+      await api.save(companyId,o.id,!o.saved);
+      setOpps(prev => prev.map(x => x.id === o.id ? {...x,saved:!o.saved} : x));
+      showToast(o.saved ? t("removedToast") : t("savedToast"));
+    } catch (err) { showToast((err as Error).message); }
+    finally { setSavingId(null); }
   }
 
   function changeStatus(id: string, status: Status) {
@@ -925,7 +689,7 @@ export default function DashboardPage() {
             </svg>
             <input
               type="text"
-              value={kw}
+              aria-label={t("filterKeyword")} value={kw}
               onChange={(e) => {
                 setKw(e.target.value);
                 setTab("feed");
@@ -1043,153 +807,21 @@ export default function DashboardPage() {
 
   // ---------------------------------------------------------- KPI
   const kpisEl = (
-    <section className="grid grid-cols-2 md:grid-cols-4 gap-4">
-      {[
-        { value: stats.new24, cls: "text-ink", tag: "+24h", tagCls: "text-greenbrand bg-greenbg", title: t("kpi1Title"), sub: t("kpi1Sub") },
-        { value: stats.go, cls: "text-greenbrand", tag: "GO", tagCls: "text-greenbrand bg-greenbg", title: t("kpi2Title"), sub: t("kpi2Sub") },
-        { value: stats.study, cls: "text-amberbrand", tag: "60-79%", tagCls: "text-amberbrand bg-amberbg", title: t("kpi3Title"), sub: t("kpi3Sub") },
-        { value: stats.saved, cls: "text-terra", tag: t("kpi4Tag"), tagCls: "text-muted bg-paper", title: t("kpi4Title"), sub: t("kpi4Sub") },
-      ].map((k, i) => (
-        <div key={i} className="bg-white border border-line rounded-lg p-4 shadow-sm">
-          <div className="text-[11px] font-bold text-muted uppercase tracking-wider mb-1">
-            {k.title}
-          </div>
-          <div className="flex items-baseline justify-between">
-            <span className={`text-3xl font-bold font-display ${k.cls}`}>{k.value}</span>
-            <span className={`text-xs px-2 py-0.5 rounded font-semibold ${k.tagCls}`}>{k.tag}</span>
-          </div>
-          <div className="text-[11px] text-muted mt-2">{k.sub}</div>
-        </div>
-      ))}
+    <section className="queue-intro">
+      <h1>{lang === "ar" ? "فرص الترشّح" : "Opportunités à arbitrer"}</h1>
+      <div className="queue-modes" aria-label={lang === "ar" ? "تصفية حسب القرار" : "Filtrer par décision"}>
+        {([["all",lang==="ar"?"الكل":"Toutes",opps.length],["go",lang==="ar"?"للتحضير":"À préparer",stats.go],
+          ["study",lang==="ar"?"للدراسة":"À étudier",stats.study],["nogo",lang==="ar"?"غير مناسبة":"NO-GO",opps.filter(o=>o.verdict==="nogo").length]] as const).map(([key,label,count]) =>
+          <button key={key} type="button" aria-pressed={verdict===key} onClick={()=>setVerdict(key)}>{label} <b>{count}</b></button>)}
+      </div>
     </section>
   );
 
-  // ---------------------------------------------------------- opp card
   function oppCard(o: Opp) {
-    const pill = verdictPill(o);
-    return (
-      <article
-        key={o.id}
-        className="bg-white border border-line rounded-lg p-4 shadow-sm hover:shadow-md transition-all flex flex-col justify-between"
-      >
-        <div>
-          <div className="flex items-start justify-between gap-2 border-b border-line/60 pb-3 mb-3">
-            <div className="min-w-0">
-              <span className="text-[10px] uppercase font-bold text-terra tracking-wider block">
-                {o.source_ref}
-              </span>
-              <h3 className="font-display font-bold text-sm text-ink leading-snug mt-0.5 line-clamp-2">
-                {o.title[lang]}
-              </h3>
-              <div className="text-[11px] text-muted mt-1">{o.buyer[lang]}</div>
-              <div className="flex flex-wrap items-center gap-1 mt-1">
-                {o.is_new && (
-                  <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-bold bg-greenbrand text-white">
-                    {t("newBadge")}
-                  </span>
-                )}
-                {o.opportunity_type !== "appel_offres" && (
-                  <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amberbg text-amberbrand">
-                    {o.opportunity_type === "bon_commande" ? t("typeBC") : t("typeConsult")}
-                  </span>
-                )}
-              </div>
-            </div>
-            <div className="flex flex-col items-center justify-center flex-shrink-0">
-              <div className="w-14 h-14 relative flex items-center justify-center">
-                <svg className="ring-svg w-full h-full" viewBox="0 0 100 100">
-                  <circle className="ring-track" cx="50" cy="50" r="40" />
-                  <circle
-                    className="ring-value"
-                    cx="50"
-                    cy="50"
-                    r="40"
-                    style={{ strokeDashoffset: ringOffset(o.match_score ?? 0) }}
-                  />
-                </svg>
-                <span className="absolute font-display font-bold text-sm text-ink">
-                  {o.multi_lot && !o.best_lot ? "—" : o.match_score}
-                </span>
-              </div>
-              <span className="text-[9px] font-bold text-muted uppercase mt-0.5">
-                {t("match")}{o.best_lot ? (lang === "ar" ? " · الحصة " : " · lot ") + o.best_lot : ""}
-              </span>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2 text-[11px] text-muted mb-3 bg-paper/50 p-2 rounded">
-            <div>
-              <span className="block text-[9px] font-bold uppercase text-muted">{t("keyDeadline")}</span>
-              <strong className="text-ink font-semibold">◷ {fmtDate(o.deadline, lang)}{o.deadline_time && ` · ${o.deadline_time}`}</strong>
-            </div>
-            <div>
-              <span className="block text-[9px] font-bold uppercase text-muted">{t("keyCity")}</span>
-              <strong className="text-ink font-semibold">⌖ {o.city}</strong>
-            </div>
-          </div>
-
-          {o.multi_lot ? <details className="mb-3 text-xs">
-            <summary className="cursor-pointer font-semibold text-greenbrand">{lang === "ar" ? "مقارنة الحصص" : "Comparer les lots"}</summary>
-            <OpportunityLots reference={o.id} lots={o.lots ?? []} lang={lang} />
-          </details> : <div className="grid grid-cols-2 gap-2 text-[11px] mb-3">
-            <div><span className="block text-muted">{t("keyBudget")}</span>{fmtMoney(o.amount, lang)}</div>
-            <div><span className="block text-muted">{t("keyGuarantee")}</span>{fmtMoney(o.guarantee, lang)}</div>
-          </div>}
-          {o.reasons[0] && <p className="text-xs text-ink mb-3">{o.reasons[0]}</p>}
-          {o.confidence && (
-            <p className="text-[11px] text-muted mb-3">
-              {lang === "fr" ? "Confiance de l’analyse" : "مستوى الثقة في التحليل"}{" · "}
-              {lang === "fr"
-                ? { faible: "faible", moyen: "moyenne", eleve: "élevée" }[o.confidence]
-                : { faible: "منخفضة", moyen: "متوسطة", eleve: "مرتفعة" }[o.confidence]}
-            </p>
-          )}
-          {o.risks.length > 0 && (
-            <div className="flex flex-wrap gap-1 mb-4">
-              {o.risks.slice(0, 3).map((r, i) => (
-                <span key={i} className="text-[10px] bg-paper border border-line px-1.5 py-0.5 rounded text-muted">
-                  ! {t(r)}
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className="pt-3 border-t border-line flex items-center justify-between gap-2">
-          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-bold ${pill.cls}`}>
-            {pill.label}
-          </span>
-          <div className="flex items-center gap-1">
-            <button
-              onClick={() => downloadOriginal(o.id)}
-              disabled={downloading !== null}
-              className="text-xs font-semibold text-greenbrand px-2 py-1.5 rounded border border-line hover:bg-paper disabled:opacity-50"
-              type="button"
-            >
-              {downloading === o.id ? "…" : lang === "fr" ? "Dossier ZIP" : "ملف ZIP"}
-            </button>
-            <button
-              onClick={() => toggleSave(o)}
-              className="p-1.5 rounded border border-line hover:bg-paper transition-all"
-              aria-label="save"
-              type="button"
-            >
-              <span className={o.saved ? "text-terra font-bold" : "text-muted"}>★</span>
-            </button>
-            <button
-              onClick={() => setActiveId(o.id)}
-              className="bg-greenbrand hover:bg-[#18553f] text-white text-xs font-bold px-3 py-1.5 rounded transition-all"
-              type="button"
-            >
-              {t("seeAnalysis")}
-            </button>
-          </div>
-        </div>
-      </article>
-    );
+    return <TenderCard key={o.id} offer={o} lang={lang} onReview={()=>setActiveId(o.id)}
+      onSave={()=>void toggleSave(o)} onDownload={()=>void downloadOriginal(o.id)} saving={savingId!==null} downloading={downloading===o.id}/>;
   }
 
-  // ---------------------------------------------------------- feed
   const feedEl = (
     <section className="space-y-4">
       <div className="bg-white border border-line rounded-lg p-4 shadow-sm space-y-3">
@@ -1205,7 +837,7 @@ export default function DashboardPage() {
           </div>
           <div className="w-full md:w-2/3 flex flex-wrap items-center justify-end gap-2 text-xs">
             <select
-              value={sector}
+              aria-label={t("allSectors")} value={sector}
               onChange={(e) => setSector(e.target.value)}
               className="flex-1 min-w-[130px] bg-paper/50 border border-line rounded-md px-2.5 py-2 text-ink focus:bg-white focus:border-greenbrand"
             >
@@ -1217,7 +849,7 @@ export default function DashboardPage() {
               ))}
             </select>
             <select
-              value={city}
+              aria-label={t("allCities")} value={city}
               onChange={(e) => setCity(e.target.value)}
               className="flex-1 min-w-[120px] bg-paper/50 border border-line rounded-md px-2.5 py-2 text-ink focus:bg-white focus:border-greenbrand"
             >
@@ -1228,18 +860,9 @@ export default function DashboardPage() {
                 </option>
               ))}
             </select>
+
             <select
-              value={verdict}
-              onChange={(e) => setVerdict(e.target.value)}
-              className="flex-1 min-w-[120px] bg-paper/50 border border-line rounded-md px-2.5 py-2 text-ink focus:bg-white focus:border-greenbrand"
-            >
-              <option value="all">{t("allVerdicts")}</option>
-              <option value="go">{t("verdictGo")}</option>
-              <option value="study">{t("verdictStudy")}</option>
-              <option value="nogo">{t("verdictNogo")}</option>
-            </select>
-            <select
-              value={otype}
+              aria-label={t("allTypes")} value={otype}
               onChange={(e) => setOtype(e.target.value)}
               className="flex-1 min-w-[120px] bg-paper/50 border border-line rounded-md px-2.5 py-2 text-ink focus:bg-white focus:border-greenbrand"
             >
@@ -1264,7 +887,7 @@ export default function DashboardPage() {
           <div className="flex items-center gap-2">
             <span>{t("sortBy")}</span>
             <select
-              value={sort}
+              aria-label={t("sortBy")} value={sort}
               onChange={(e) => setSort(e.target.value)}
               className="bg-transparent border-0 text-ink font-semibold focus:ring-0 cursor-pointer p-0 text-xs"
             >
@@ -1288,7 +911,7 @@ export default function DashboardPage() {
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="bid-list">
           {filtered.map(oppCard)}
         </div>
       )}
@@ -1300,7 +923,7 @@ export default function DashboardPage() {
     return (
       <div key={o.id} className="bg-white border border-line rounded p-3 shadow-sm space-y-2 text-xs">
         <div className="flex items-start justify-between gap-2">
-          <h4 className="font-bold text-ink leading-tight">{o.title[lang]}</h4>
+          <h4 className="font-bold text-ink leading-tight"><a className="hover:underline" href={opportunityHref(o.id)}>{o.title[lang]}</a></h4>
           <span className="font-display font-bold text-greenbrand text-xs">{o.multi_lot && !o.best_lot ? "—" : `${o.match_score}%`}</span>
         </div>
         <div className="text-[11px] text-muted">
@@ -1536,217 +1159,8 @@ export default function DashboardPage() {
   );
 
   // ---------------------------------------------------------- drawer
-  const breakdownKeys: Array<[string, string, number]> = [
-    ["secteur", t("sectorFit"), 25],
-    ["keywords", lang === "fr" ? "Qualifications" : "المؤهلات", 15],
-    ["region", t("regionFit"), 15],
-    ["size", lang === "fr" ? "Capacité financière" : "القدرة المالية", 20],
-    ["caution", t("keyGuarantee"), 10],
-    ["delai", lang === "fr" ? "Délai d’exécution" : "مدة التنفيذ", 10],
-    ["history", t("historyFit"), 5],
-  ];
-
-  const drawerEl = (
-    <div
-      className={`drawer-backdrop ${activeOpp ? "open" : ""}`}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) setActiveId(null);
-      }}
-      aria-hidden={!activeOpp}
-    >
-      <aside className="drawer-panel p-6">
-        {activeOpp && (() => {
-          const pill = verdictPill(activeOpp);
-          const bd = activeOpp.breakdown || {};
-          return (
-            <div className="flex flex-col justify-between min-h-full">
-              <div className="space-y-6">
-                <div className="flex items-start justify-between gap-4 border-b border-line pb-4">
-                  <div>
-                    <span className="text-[10px] uppercase font-bold tracking-wider text-terra">
-                      {t("drawerSubtitle")}
-                    </span>
-                    <h2 className="font-display text-xl font-bold text-ink leading-tight mt-1">
-                      {activeOpp.title[lang]}
-                    </h2>
-                    <p className="text-xs text-muted mt-1">
-                      {activeOpp.buyer[lang]} · {activeOpp.source_ref}
-                    </p>
-                  </div>
-                  <button onClick={() => setActiveId(null)} type="button"
-                    className="border border-line rounded-md p-1.5 hover:bg-paper text-ink transition-all"
-                    aria-label={t("closeBtn")}>
-                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
-                    </svg>
-                  </button>
-                </div>
-
-                <div className="bg-paper/60 border border-line rounded-lg p-4 flex items-center gap-4">
-                  <div className="relative w-20 h-20 flex-shrink-0">
-                    <svg className="ring-svg w-full h-full" viewBox="0 0 100 100">
-                      <circle className="ring-track" cx="50" cy="50" r="40" />
-                      <circle className="ring-value" cx="50" cy="50" r="40"
-                        style={{ strokeDashoffset: ringOffset(activeOpp.match_score ?? 0) }} />
-                    </svg>
-                    <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-                      <span className="font-display font-bold text-xl text-ink leading-none">
-                        {activeOpp.multi_lot && !activeOpp.best_lot ? "—" : activeOpp.match_score}
-                      </span>
-                      <span className="text-[8px] font-bold text-muted uppercase mt-0.5">
-                        {t("matchLabel")}{activeOpp.best_lot != null && (lang === "ar" ? " · الحصة " : " · lot ") + activeOpp.best_lot}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="space-y-1">
-                    <span className={`inline-flex items-center gap-1 font-bold text-xs px-2 py-0.5 rounded ${pill.cls}`}>
-                      {pill.label}
-                    </span>
-                    <p className="text-xs text-muted leading-snug">
-                      {activeOpp.decision_reason || activeOpp.reasons[0] || "—"}
-                    </p>
-                  </div>
-                </div>
-
-                {activeOpp.multi_lot && <OpportunityLots reference={activeOpp.id} lots={activeOpp.lots ?? []} lang={lang} />}
-                {!activeOpp.multi_lot && <div className="space-y-3">
-                  <h3 className="text-xs font-bold text-ink uppercase tracking-wider border-b border-line pb-1">
-                    {t("breakdownHeader")}
-                  </h3>
-                  <div className="space-y-2 text-xs">
-                    {breakdownKeys.map(([k, label, maximum]) => {
-                      const val = bd[k];
-                      if (typeof val !== "number") return null;
-                      return (
-                        <div key={k} className="space-y-0.5">
-                          <div className="flex justify-between font-semibold text-ink">
-                            <span>{label}</span>
-                            <span>{val} / {maximum}</span>
-                          </div>
-                          <div className="h-1.5 w-full bg-paper rounded-full overflow-hidden border border-line/40">
-                            <div className="h-full bg-greenbrand" style={{ width: `${Math.min(100, val / maximum * 100)}%` }} />
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>}
-
-                {activeOpp.citation?.reference && (
-                  <p className="text-xs text-muted">
-                    {lang === "fr" ? "Pièce citée" : "المستند المشار إليه"}{" · "}
-                    {/\.pdf$/i.test(activeOpp.citation.reference)
-                      ? <a className="text-greenbrand underline" href={sourceHref(activeOpp.id, activeOpp.citation.reference, activeOpp.citation.pages)}>
-                          {[activeOpp.citation.reference, activeOpp.citation.article, activeOpp.citation.pages && "p. " + activeOpp.citation.pages].filter(Boolean).join(" · ")}
-                        </a> : activeOpp.citation.reference}
-                  </p>
-                )}
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  {[
-                    [t("keyDeadline"), [fmtDate(activeOpp.deadline, lang), activeOpp.deadline_time].filter(Boolean).join(" · ")],
-                    ...(activeOpp.publication_date ? [[lang === "fr" ? "Publication" : "النشر",
-                      [fmtDate(activeOpp.publication_date, lang), activeOpp.publication_time].filter(Boolean).join(" · ")]] : []),
-                    [t("keyCity"), activeOpp.city],
-                    ...(activeOpp.multi_lot ? [] : [[t("keyBudget"), fmtMoney(activeOpp.amount, lang)],
-                      [t("keyGuarantee"), fmtMoney(activeOpp.guarantee, lang)]]),
-                  ].map(([label, value], i) => (
-                    <div key={i} className="bg-paper p-2.5 rounded border border-line">
-                      <span className="text-[10px] text-muted block">{label}</span>
-                      <strong className="text-ink font-bold">{value}</strong>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="space-y-2">
-                  <h3 className="text-xs font-bold text-ink uppercase tracking-wider border-b border-line pb-1">
-                    {t("risksHeader")}
-                  </h3>
-                  <p className="text-[11px] text-muted leading-snug">{t("risksNote")}</p>
-                  <div className="space-y-2">
-                    {activeOpp.risks.length === 0 ? (
-                      <p className="text-xs text-muted">{t("noRisks")}</p>
-                    ) : (
-                      activeOpp.risks.map((r, i) => (
-                        <div key={i} className="p-2 bg-paper/60 border border-line rounded flex items-center gap-2 text-xs">
-                          <span className="text-amberbrand font-bold">!</span>
-                          <span className="font-semibold text-ink">{t(r)}</span>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-
-                {!!activeOpp.recommendations?.length && (
-                  <div className="space-y-2">
-                    <h3 className="text-xs font-bold text-ink uppercase tracking-wider border-b border-line pb-1">
-                      {t("recommendationsHeader")}
-                    </h3>
-                    <ol className="space-y-1.5 text-xs text-ink">
-                      {activeOpp.recommendations.map((rec, i) => (
-                        <li key={i} className="flex gap-2">
-                          <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-greenbrand/10 text-[9px] font-bold text-greenbrand">
-                            {i + 1}
-                          </span>
-                          <span>{t(rec)}</span>
-                        </li>
-                      ))}
-                    </ol>
-                  </div>
-                )}
-
-                {activeOpp.advice && (
-                  <div className="p-3 bg-greenbg/60 border border-greenbrand/20 rounded text-xs text-ink">
-                    <span className="font-bold text-greenbrand block mb-1">{t("adviceHeader")}</span>
-                    <p className="leading-snug">{t(activeOpp.advice)}</p>
-                  </div>
-                )}
-
-                <div className="p-3 bg-paper/40 border border-line rounded text-xs space-y-1">
-                  <span className="font-bold text-ink block">{t("officialSourceTitle")}</span>
-                  <p className="text-[11px] text-muted">{t("officialSourceDesc")}</p>
-                  {activeOpp.url && <a href={activeOpp.url} target="_blank" rel="noreferrer" className="text-greenbrand font-bold text-xs underline">
-                    {t("openSourceBtn")} ↗
-                  </a>}
-                  <button type="button" disabled={downloading !== null} onClick={() => downloadOriginal(activeOpp.id)} className="block text-greenbrand text-xs underline">
-                    {lang === "fr" ? "Télécharger le dossier officiel (ZIP)" : "تحميل الملف الرسمي (ZIP)"}
-                  </button>
-                </div>
-              </div>
-
-              <div className="pt-4 border-t border-line mt-6 flex items-center justify-between gap-2">
-                <button
-                  onClick={() => toggleSave(activeOpp)}
-                  className={`flex-1 py-2 rounded text-xs font-bold transition-all border ${
-                    activeOpp.saved
-                      ? "bg-greenbg text-greenbrand border-greenbrand/30"
-                      : "bg-paper hover:bg-line border-line text-ink"
-                  }`}
-                  type="button"
-                >
-                  ★ {activeOpp.saved ? t("savedDossier") : t("saveDossier")}
-                </button>
-                <button
-                  onClick={() => {
-                    const reference = activeOpp.id;
-                    setActiveId(null);
-                    router.push(`/offres?reference=${encodeURIComponent(reference)}`);
-                  }}
-                  className="flex-1 bg-greenbrand hover:bg-[#18553f] text-white py-2 rounded text-xs font-bold transition-all"
-                  type="button">
-                  {t("openFull")} →
-                </button>
-                <button onClick={() => setActiveId(null)}
-                  className="flex-1 border border-line bg-white text-ink py-2 rounded text-xs font-bold transition-all hover:bg-paper"
-                  type="button">
-                  {t("closeBtn")}
-                </button>
-              </div>
-            </div>
-          );
-        })()}
-      </aside>
-    </div>
-  );
+  const drawerEl = activeOpp ? <OpportunityReview key={activeOpp.id} offer={activeOpp} lang={lang} saving={savingId!==null}
+    onClose={()=>setActiveId(null)} onSave={()=>void toggleSave(activeOpp)}/> : null;
 
   // ---------------------------------------------------------- render
   const preparationSteps = lang === "fr"
@@ -1777,11 +1191,11 @@ export default function DashboardPage() {
   }
 
   return (
-    <div className="min-h-screen bg-paper text-ink">
+    <div className="client-workspace min-h-screen text-ink">
       {headerEl}
       {tabsEl}
 
-      <main className="max-w-[1400px] mx-auto px-4 lg:px-8 py-6 space-y-6">
+      <main className="workspace-main mx-auto px-4 lg:px-8 py-6 space-y-6">
         {apiError && (
           <div className="rounded border border-redbrand bg-red-50 px-4 py-3 text-xs text-redbrand">
             {lang === "fr"

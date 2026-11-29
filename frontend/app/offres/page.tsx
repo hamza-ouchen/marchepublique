@@ -3,9 +3,11 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api";
-import { decisionAmounts, formatDeadline, formatMoney, formatRegion, sourceHref, verdictLabels } from "@/lib/tender-presentation";
+import { formatRegion, sourceHref } from "@/lib/tender-presentation";
 import { getAuth } from "@/app/lib";
 import BrandLoader from "@/app/brand-loader";
+import BidMargin from "@/components/bid-margin";
+import DecisionBrief from "@/components/decision-brief";
 import OpportunityLots from "@/components/opportunity-lots";
 import type { Lang, OpportunityAction, OpportunityDetail } from "@/lib/types";
 
@@ -193,6 +195,8 @@ export default function OfferDetailPage() {
   const [busy, setBusy] = useState<"zip" | "pdf" | null>(null);
   const [downloadError, setDownloadError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [draftNote,setDraftNote] = useState<string | null>(null);
+  const [notice,setNotice] = useState("");
   const [saveError, setSaveError] = useState("");
 
   const t = (key: string) => T[lang][key] ?? key;
@@ -295,21 +299,20 @@ export default function OfferDetailPage() {
   const requirements = actions.filter((item) => item.status === "document");
   const duplicateChecks = new Set([o.decision_reason, ...checks.map((item) => item.action)]);
   const otherChecks = Array.from(new Set(a.points_to_verify || [])).filter((point) => !duplicateChecks.has(point));
-  const score = o.multi_lot && !o.best_lot ? null : o.match_score;
-  const deadline = formatDeadline(o.deadline, o.deadline_time, lang);
-  const financials = decisionAmounts(o);
-  const verdicts: Record<"go" | "study" | "nogo", { label: string; color: string }> = {
-    go: { label: t("verdictGo"), color: "bg-greenbg text-greenbrand border-greenbrand/20" },
-    study: { label: t("verdictStudy"), color: "bg-amberbg text-amberbrand border-amberbrand/20" },
-    nogo: { label: t("verdictNogo"), color: "bg-redbg text-redbrand border-redbrand/20" },
-  };
-  const verdict = verdicts[o.verdict] ?? verdicts.study;
-  const confidenceLabels: Record<string, string> = {
-    eleve: t("confEleve"),
-    moyen: t("confMoyen"),
-    faible: t("confFaible"),
-  };
-  const scope = o.best_lot == null ? "" : ` · ${t("lot")} ${o.best_lot}`;
+  async function saveDecisionNote() {
+    if (draftNote === null || saving) return;
+    const note = draftNote.trim();
+    setSaving(true);
+    setSaveError("");
+    setNotice("");
+    try {
+      await api.update(company.company_id,o.id,undefined,note);
+      setDetail(current => current && {...current,opportunity:{...current.opportunity,saved:true,note}});
+      setDraftNote(null);
+      setNotice(lang === "ar" ? "حُفظت الملاحظة في الملفات المتابَعة." : "Note enregistrée dans les dossiers suivis.");
+    } catch { setSaveError(t("saveFail")); }
+    finally { setSaving(false); }
+  }
   const tabs = [
     ["decision", t("tabDecision")],
     ...(o.multi_lot ? [["lots", t("tabLots")]] : []),
@@ -319,7 +322,7 @@ export default function OfferDetailPage() {
   ];
 
   return (
-    <div className="premium-app min-h-screen bg-paper text-ink" dir={lang === "ar" ? "rtl" : "ltr"} lang={lang}>
+    <div className="premium-app client-workspace min-h-screen text-ink" dir={lang === "ar" ? "rtl" : "ltr"} lang={lang}>
       <header className="sticky top-0 z-30 border-b border-line/70 bg-surface/90 backdrop-blur-xl">
         <div className="mx-auto flex max-w-[1300px] flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-8">
           <Link href="/dashboard" className="premium-btn premium-btn-secondary !px-3 !py-2 !text-xs">
@@ -341,34 +344,11 @@ export default function OfferDetailPage() {
       </header>
 
       <main className="mx-auto max-w-[1300px] px-4 pb-16 pt-6 sm:px-8">
-        <header className="premium-surface premium-fade-in rounded-[20px] border-t-4 border-t-greenbrand p-5 sm:p-7">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="min-w-0">
-              <p className="text-sm font-medium text-muted">
-                <bdi className="font-mono text-ink">{o.source_ref}</bdi>
-                {formatRegion(o.city) && <> · {formatRegion(o.city)}</>}
-              </p>
-              <h1 className="premium-title mt-2 max-w-5xl break-words text-2xl font-bold sm:text-3xl lg:text-[2.4rem]">
-                {o.title[lang] || o.title.fr}
-              </h1>
-              {(o.buyer[lang] || o.buyer.fr) && (
-                <p className="mt-2 text-sm leading-relaxed text-muted">{o.buyer[lang] || o.buyer.fr}</p>
-              )}
-            </div>
-            <span className={`premium-chip !px-3 !py-1.5 !text-xs border ${verdict.color}`}>{verdictLabels[lang][score == null ? "pending" : o.verdict]}{scope}</span>
-          </div>
-
-          <dl className="mt-6 grid grid-cols-2 gap-x-5 gap-y-4 border-t border-line/80 pt-5 text-sm lg:grid-cols-4">
-            <div><dt className="text-muted">{t("deadline")}</dt><dd className="mt-1 font-semibold"><bdi>{deadline}</bdi></dd></div>
-            <div><dt className="text-muted">{t("estimate")}{scope}</dt><dd className="mt-1 font-semibold"><bdi>{formatMoney(financials.estimate, lang)}</bdi></dd></div>
-            <div>
-              <dt className="text-muted">{t("guarantee")}{scope}</dt>
-              <dd className="mt-1 font-semibold">
-                <bdi>{financials.exempt ? t("notRequired") : formatMoney(financials.guarantee, lang)}</bdi>
-              </dd>
-            </div>
-            <div><dt className="text-muted">{t("confidence")}</dt><dd className="mt-1 font-semibold">{confidenceLabels[o.confidence] ?? o.confidence}</dd></div>
-          </dl>
+        <header className="dossier-heading">
+          <div className="dossier-meta"><bdi>{o.source_ref}</bdi><span>{formatRegion(o.city)}</span></div>
+          <h1>{o.card_title || o.title[lang]}</h1>
+          <p>{o.buyer[lang] || o.buyer.fr}</p>
+          {o.card_title && o.card_title !== o.title[lang] && <details><summary>{lang==="ar"?"الموضوع الرسمي الكامل":"Objet officiel complet"}</summary><p dir="auto">{o.title[lang]}</p></details>}
         </header>
 
         <nav aria-label={t("tabAnalysis")} className="premium-tabs mb-7 mt-4 flex flex-wrap gap-x-6 gap-y-1 border-b border-line">
@@ -378,22 +358,13 @@ export default function OfferDetailPage() {
         </nav>
 
         <section id="decision" className="mb-6 scroll-mt-24 space-y-4">
-          <div className="premium-surface p-5 sm:p-6">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <h2 className={sectionTitle}>{t("decisionTitle")}</h2>
-              <div className="flex flex-wrap items-center gap-2">
-                {score !== null && <span className="premium-chip">{t("match")} <bdi>{score}/100</bdi>{scope}</span>}
-                {o.budget_status === "above" && <span className="premium-chip premium-chip-warn">{t("outOfBudget")}</span>}
-              </div>
-            </div>
-            <p className="mt-4 text-sm leading-relaxed text-ink">{o.decision_reason || a.summary}</p>
-            {!o.multi_lot && !!o.evidence_gaps?.length && (
-              <p className="mt-3 text-sm text-amberbrand">
-                {t("verifyShort")} · {o.evidence_gaps.map((field) => field === "quantities" ? t("quantities") : t("checklist")).join(" · ")}
-              </p>
-            )}
-            {a.score_note && <p className="mt-2 text-sm text-muted">{a.score_note}</p>}
-          </div>
+          <DecisionBrief offer={o} lang={lang} analysis={a}/>
+          <BidMargin key={o.id} offer={o} lang={lang} onNote={line=>{
+            setDraftNote(prev=>[prev ?? o.note,line].filter(Boolean).join("\n"));
+            setNotice("");
+            document.getElementById("decision-note")?.focus();
+          }}/>
+          {a.score_note && <p className="text-sm text-muted">{a.score_note}</p>}
           {decisions.length > 0 && (
             <div className="grid gap-3 xl:grid-cols-2">
               {decisions.map((item, index) => <ActionCard reference={o.id} key={index} item={item} lang={lang} />)}
@@ -471,7 +442,7 @@ export default function OfferDetailPage() {
                 <ul className="premium-surface-flat divide-y divide-line/80">
                   {documents.map((doc, index) => (
                     <li key={index}>
-                      {/\.pdf$/i.test(doc.filename) ? <a className="block break-words p-4 text-sm font-semibold text-greenbrand underline" href={sourceHref(o.id, doc.filename)}>
+                      {/\.(pdf|docx|xlsx)$/i.test(doc.filename) ? <a className="block break-words p-4 text-sm font-semibold text-greenbrand underline" href={sourceHref(o.id, doc.filename)}>
                         {doc.filename}
                       </a> : <button type="button" disabled={!!busy} onClick={() => void download("zip")} className="p-4 text-sm text-greenbrand underline">
                         {doc.filename} · {t("zipButton")}
@@ -499,10 +470,16 @@ export default function OfferDetailPage() {
             </section>
           </div>
 
-          <aside aria-label={t("actionsTitle")} className="row-start-1 space-y-4 lg:sticky lg:top-24 lg:col-start-2">
+          <aside aria-label={t("actionsTitle")} className="space-y-4 lg:row-start-1 lg:sticky lg:top-24 lg:col-start-2">
             <section className="premium-surface p-5">
-              <p className="premium-eyebrow">{t("actionsTitle")}</p>
-              <h2 className="premium-title mt-1 text-xl font-semibold">{t("decisionTitle")}</h2>
+              <h2 className="premium-title text-xl font-semibold">{lang==="ar"?"متابعة القرار":"Suivi de la décision"}</h2>
+              <label htmlFor="decision-note" className="mt-4 block text-sm font-semibold">{lang==="ar"?"ملاحظة الفريق":"Note de l’équipe"}</label>
+              <textarea id="decision-note" rows={3} className="decision-note" value={draftNote ?? o.note} disabled={saving}
+                onChange={e=>{setDraftNote(e.target.value);setNotice("");}}
+                placeholder={lang==="ar"?"المسؤول والخطوة المتفق عليها…":"Responsable et prochaine étape convenue…"}/>
+              <button type="button" className="evidence-anchor" disabled={saving || draftNote===null || draftNote.trim()===o.note}
+                onClick={()=>void saveDecisionNote()}>{lang==="ar"?"حفظ الملاحظة":"Enregistrer la note"}</button>
+              {notice && <p role="status" className="text-xs text-greenbrand">{notice}</p>}
               <div className="mt-5 grid gap-2.5">
                 <button type="button" className={secondary} disabled={saving} aria-pressed={o.saved} onClick={() => void toggleSaved()}>
                   {o.saved ? t("saved") : t("save")}
