@@ -1282,18 +1282,21 @@ def chat_history(phone: str, limit: int = 8) -> list[dict[str, Any]]:
 # -----------------------------------------------------------------------
 
 PROFILE_EXT_FIELDS = {
-    "budget_min", "budget_max", "certifications", "qualification",
+    "budget_min", "budget_max", "max_guarantee", "certifications", "qualification",
     "experience_years", "references_projets", "ice", "rc", "if_fiscal",
     "website", "linkedin", "prefers_types",
+}
+PROFILE_NULLABLE_FIELDS = {
+    "budget_min", "budget_max", "max_guarantee", "qualification", "experience_years",
 }
 
 
 def update_company_profile_ext(company_id: str, fields: dict[str, Any]) -> dict[str, Any] | None:
-    """Met à jour uniquement les champs étendus fournis (None ignorés)."""
+    """Met à jour les champs fournis. Un plafond NULL signifie capacité non renseignée."""
     cols: list[str] = []
     params: list[Any] = []
     for key, value in (fields or {}).items():
-        if key not in PROFILE_EXT_FIELDS or value is None:
+        if key not in PROFILE_EXT_FIELDS or (value is None and key not in PROFILE_NULLABLE_FIELDS):
             continue
         cols.append(f"{key} = %s")
         params.append(json.dumps(value, ensure_ascii=False)

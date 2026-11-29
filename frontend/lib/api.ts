@@ -1,5 +1,6 @@
 import type {
   ChatResponse,
+  CompanyProfile,
   DashboardResponse,
   Lang,
   OpportunityDetail,
@@ -56,6 +57,14 @@ function params(values: Record<string, string | number | boolean | undefined | n
 }
 
 export const api = {
+  profile() {
+    return request<CompanyProfile>("/api/profile");
+  },
+
+  updateProfile(profile: Partial<CompanyProfile>) {
+    return request<CompanyProfile>("/api/profile", { method: "PATCH", body: JSON.stringify(profile) });
+  },
+
   opportunityDocument(reference: string) {
     return request<{ url: string }>(`/api/opportunity-document${params({ reference })}`);
   },

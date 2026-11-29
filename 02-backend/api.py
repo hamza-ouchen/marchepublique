@@ -242,6 +242,7 @@ class OnboardingBody(BaseModel):
     # Profil étendu optionnel (enrichit le matching)
     budget_min: float | None = None
     budget_max: float | None = None
+    max_guarantee: int | None = Field(default=None, ge=0, le=2_147_483_647)
     certifications: list[str] = []
     company_documents: list[CompanyPDF] = Field(default_factory=list, max_length=3)
     qualification: str | None = None
@@ -262,7 +263,7 @@ class ProfilePatch(BaseModel):
     size: str | None = None
     channel_whatsapp: bool | None = None
     channel_email: bool | None = None
-    max_guarantee: int | None = None
+    max_guarantee: int | None = Field(default=None, ge=0, le=2_147_483_647)
     alert_min_score: int | None = None
     # Profil étendu (optionnel — enrichit le scoring LLM)
     budget_min: float | None = None
@@ -672,18 +673,19 @@ def health() -> dict[str, str]:
 # Dashboard : profil, opportunités, digests (entreprise)
 # -----------------------------------------------------------------------
 
+@app.get("/api/profile", include_in_schema=False)
 @app.get("/profile")
 def get_profile(company: dict[str, Any] = Depends(require_entreprise)) -> dict[str, Any]:
     return _public_company(company)
 
 
+@app.patch("/api/profile", include_in_schema=False)
 @app.patch("/profile")
 def patch_profile(patch: ProfilePatch,
                   company: dict[str, Any] = Depends(require_entreprise)) -> dict[str, Any]:
     company_id = str(company["id"])
     if any(v is not None for v in (patch.name, patch.sectors, patch.keywords,
-                                   patch.regions, patch.size, patch.max_guarantee,
-                                   patch.alert_min_score)):
+                                   patch.regions, patch.size, patch.alert_min_score)):
         db.update_company_profile(
             company_id,
             name=patch.name,
@@ -691,7 +693,6 @@ def patch_profile(patch: ProfilePatch,
             keywords=patch.keywords,
             regions=patch.regions,
             size=patch.size,
-            max_guarantee=patch.max_guarantee,
             alert_min_score=patch.alert_min_score,
         )
     if patch.channel_whatsapp is not None or patch.channel_email is not None:
@@ -703,6 +704,7 @@ def patch_profile(patch: ProfilePatch,
             else bool(company["channel_email"]),
         )
     ext = {k: getattr(patch, k) for k in db.PROFILE_EXT_FIELDS if getattr(patch, k, None) is not None}
+    ext.update({key: getattr(patch, key) for key in db.PROFILE_NULLABLE_FIELDS & patch.model_fields_set})
     if ext:
         db.update_company_profile_ext(company_id, ext)
     return _public_company(db.get_company(company_id) or company)

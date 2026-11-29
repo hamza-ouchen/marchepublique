@@ -150,7 +150,7 @@ export default function OfferDetailPage() {
 
         <section className="rounded-2xl border border-line bg-white p-6 shadow-sm">
           <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-            <h2 className="font-display text-xl font-bold">Plan d’action</h2>
+            <h2 className="font-display text-xl font-bold">Décision, risques et actions</h2>
             {o.url && (
               <a href={o.url} target="_blank" rel="noreferrer"
                 className="rounded-lg border border-greenbrand/30 px-3 py-2 text-xs font-semibold text-greenbrand hover:bg-greenbg">
@@ -161,12 +161,14 @@ export default function OfferDetailPage() {
           {a.actions?.length ? (
             <ul className="grid gap-3 md:grid-cols-2">
               {a.actions.map((item) => {
-                const label = { published: "Publié", document: "Extrait de la pièce", verify: "À vérifier" }[item.status];
+                const label = { published: "Publié", document: "Extrait de la pièce", verify: "À vérifier",
+                  decision: "Décision conseillée", risk: "Risque", recommendation: "Recommandation" }[item.status];
+                const needsAttention = item.status === "verify" || item.status === "risk";
                 const source = [item.source.filename || item.source.reference, item.source.article,
                   item.source.pages ? "p. " + item.source.pages : null].filter(Boolean).join(" · ");
                 return (
                   <li key={item.title} className="space-y-2 rounded-xl border border-line bg-paper/50 p-4">
-                    <span className={item.status === "verify" ? "text-xs font-semibold text-amberbrand" : "text-xs font-semibold text-greenbrand"}>
+                    <span className={needsAttention ? "text-xs font-semibold text-amberbrand" : "text-xs font-semibold text-greenbrand"}>
                       {label}
                     </span>
                     <h3 className="font-semibold text-ink">{item.title}</h3>

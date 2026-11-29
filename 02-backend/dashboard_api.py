@@ -19,6 +19,8 @@ import db_cps
 from app.tools.storage import sign_download
 
 from canaux_locaux import trace  # noqa: E402
+from bid_decision import build_bid_actions
+from lot_finance import lot_financial_status
 from opportunity_actions import build_actions
 from inspecteur.tender_lots import is_multi_lot
 
@@ -121,7 +123,7 @@ def _conseil(row: dict[str, Any], opportunite: dict[str, Any]) -> str:
     return f"Score {score}/100. Le rapport détaille les exigences publiées et les informations qui restent à établir."
 
 
-def _opportunite(row: dict[str, Any]) -> dict[str, Any]:
+def _opportunite(row: dict[str, Any], company: dict[str, Any] | None = None) -> dict[str, Any]:
     controles = _objet(row.get("controles"), {})
     composantes = _objet(row.get("composantes"), {})
     justifs = _objet(row.get("justifications"), []) or []
@@ -152,6 +154,16 @@ def _opportunite(row: dict[str, Any]) -> dict[str, Any]:
             by_number.get(item["number"], {}).get(field) == item.get(field)
             for field in ("title", "estimate_mad", "guarantee_mad", "execution")
         ) and item["number"] in by_number else item for item in lots]
+    finance_changed = False
+    if company is not None:
+        refreshed = []
+        for lot in lots:
+            finance = lot_financial_status(lot, company)
+            finance_changed |= lot.get("match_score") is not None and any(
+                lot.get(field) != value for field, value in finance.items()
+            )
+            refreshed.append({**lot, **finance})
+        lots = refreshed
     best = next((item for item in lots if item.get("number") == composantes.get("best_lot")
                  and item.get("match_score") is not None), None)
     if best:
@@ -187,6 +199,7 @@ def _opportunite(row: dict[str, Any]) -> dict[str, Any]:
         "multi_lot": multi_lot,
         "lots": lots,
         "best_lot": best["number"] if best else None,
+        "finance_changed": finance_changed,
         "verdict": "study" if multi_lot and not best else {"GO": "go", "A_ETUDIER": "study", "NO_GO": "nogo"}.get(
             row.get("verdict") or "A_ETUDIER", "study"),
         "risks": [str(x) for x in risques],
@@ -224,9 +237,10 @@ def dashboard(company_id: str | None = None, date: str | None = None,
     company_id = _require_company(company_id, scope)
     date = date or _jour()
     entreprise = db_cps.query(
-        "SELECT company_id, nom, secteur, region, email, canaux_optin, "
-        "       init_status, init_started_at, init_error "
-        "FROM company_matching_profiles WHERE company_id = %s", (company_id,)
+        "SELECT p.company_id, p.nom, p.secteur, p.region, p.email, p.canaux_optin, "
+        "       p.init_status, p.init_started_at, p.init_error, c.max_guarantee, c.budget_min, c.budget_max "
+        "FROM company_matching_profiles p LEFT JOIN companies c ON c.company_id = p.company_id "
+        "WHERE p.company_id = %s", (company_id,)
     )
     if not entreprise:
         raise HTTPException(404, "entreprise introuvable")
@@ -307,7 +321,7 @@ def dashboard(company_id: str | None = None, date: str | None = None,
         "init_status": stats["init_status"],
         "init_error": entreprise[0].get("init_error"),
         "stats": stats,
-        "opportunities": [_opportunite(r) for r in rows[:limit]],
+        "opportunities": [_opportunite(r, entreprise[0]) for r in rows[:limit]],
         "digest": digest,
         "digest_status": digests[0].get("statut_envoi") if digests else None,
     }
@@ -378,18 +392,22 @@ def _detail_opportunite(reference: str, scope: str | None) -> dict[str, Any]:
         raise HTTPException(404, "Opportunité documentée introuvable")
     row = rows[0]
     company_id = scope or str(row["company_id"])
-    opportunite = _opportunite(row)
+    entreprise = db_cps.query(
+        "SELECT p.nom, c.max_guarantee, c.budget_min, c.budget_max "
+        "FROM company_matching_profiles p LEFT JOIN companies c ON c.company_id = p.company_id "
+        "WHERE p.company_id = %s", (company_id,)
+    )
+    company = entreprise[0] if entreprise else {}
+    opportunite = _opportunite(row, company)
     factors = list(opportunite["breakdown"].values())
     score_components = sum(value for value in factors if isinstance(value, (int, float)))
     score = opportunite["match_score"]
-    score_note = None
+    score_note = ("Les conseils utilisent votre profil actuel. Le Match affiché est celui du dernier calcul."
+                  if opportunite["finance_changed"] else None)
     if not opportunite["multi_lot"] and all(isinstance(value, (int, float)) for value in factors) and score_components > score:
         score_note = f"Les facteurs totalisent {score_components} points. Le score retenu après ajustement est {score}/100."
     elif not opportunite["multi_lot"] and score_components < score:
         score_note = "Le détail du calcul enregistré est incomplet. Le total doit être confirmé au prochain calcul."
-    entreprise = db_cps.query(
-        "SELECT nom FROM company_matching_profiles WHERE company_id = %s", (company_id,)
-    )
     documents = db_cps.query(
         """
         SELECT id, doc_type, filename, statut, char_count, sections,
@@ -415,6 +433,7 @@ def _detail_opportunite(reference: str, scope: str | None) -> dict[str, Any]:
     extraction = _objet(row.get("extraction"), {}) or {}
     points = list(opportunite["risks"])
     actions = build_actions(opportunite, sections, _objet(row.get("controles"), {}), documents)
+    bid_actions = build_bid_actions(opportunite, company, actions)
     penalty = next((item for item in actions if item["title"] == "Pénalités de retard prévues par le dossier"), None)
     if penalty:
         points = [point for point in points if not point.startswith("pénalités de retard mentionnées")]
@@ -433,7 +452,7 @@ def _detail_opportunite(reference: str, scope: str | None) -> dict[str, Any]:
             "advice": opportunite["advice"],
             "points_to_verify": points,
             "evidence": justifications,
-            "actions": actions,
+            "actions": bid_actions + actions,
             "score_note": score_note,
         },
         "documents": [{
@@ -550,7 +569,8 @@ def _pdf_report(detail: dict[str, Any]) -> bytes:
         if y < 130:
             pdf.showPage()
             y = 800
-        badge = {"published": "Publié", "document": "Extrait de la pièce", "verify": "À vérifier"}[item["status"]]
+        badge = {"published": "Publié", "document": "Extrait de la pièce", "verify": "À vérifier",
+                 "decision": "Décision conseillée", "risk": "Risque", "recommendation": "Recommandation"}[item["status"]]
         ecrire(f"{badge} · {item['title']}", 10, True, encre)
         ref = item["source"]
         parts = [ref.get("filename") or ref.get("reference"), ref.get("article"),

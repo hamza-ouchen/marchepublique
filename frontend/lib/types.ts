@@ -2,6 +2,20 @@ export type Lang = "fr" | "ar";
 export type Verdict = "go" | "study" | "nogo";
 export type Status = "study" | "prep" | "submitted";
 
+export type CompanyProfile = {
+  name: string;
+  sectors: string[];
+  regions: string[];
+  keywords: string[];
+  size: string;
+  max_guarantee: number | null;
+  budget_min: number | null;
+  budget_max: number | null;
+  certifications: string[];
+  qualification: string | null;
+  experience_years: number | null;
+};
+
 export type Breakdown = {
   secteur: number;
   keywords: number;
@@ -69,7 +83,7 @@ export type Opportunity = {
 };
 
 export type OpportunityAction = {
-  status: "published" | "document" | "verify";
+  status: "published" | "document" | "verify" | "decision" | "risk" | "recommendation";
   title: string;
   action: string;
   excerpt?: string;

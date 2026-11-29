@@ -111,6 +111,7 @@ function OnboardingInner() {
   const [showAdv, setShowAdv] = useState(false);
   const [budgetMin, setBudgetMin] = useState("");
   const [budgetMax, setBudgetMax] = useState("");
+  const [maxGuarantee, setMaxGuarantee] = useState("");
   const [certs, setCerts] = useState("");
   const [pdfs, setPdfs] = useState<File[]>([]);
   const [qualif, setQualif] = useState("");
@@ -194,6 +195,7 @@ function OnboardingInner() {
           size, whatsapp: whatsapp || null, lang,
           budget_min: budgetMin ? Number(budgetMin) : null,
           budget_max: budgetMax ? Number(budgetMax) : null,
+          max_guarantee: maxGuarantee === "" ? null : Number(maxGuarantee),
           certifications: certs.split(",").map((x) => x.trim()).filter(Boolean),
           company_documents: companyDocuments,
           qualification: qualif || null,
@@ -380,6 +382,16 @@ function OnboardingInner() {
                     {lang === "ar" ? "الميزانية القصوى (درهم)" : "Budget max (MAD)"}
                     <input type="number" min={0} value={budgetMax} onChange={(e) => setBudgetMax(e.target.value)}
                            className="mt-1 w-full bg-paper/40 border border-line rounded-lg px-3 py-2.5 text-xs text-ink" />
+                  </label>
+                  <label className="block text-xs font-bold text-ink sm:col-span-2">
+                    {lang === "ar" ? "سقف الضمان المؤقت (درهم)" : "Caution provisoire maximale (MAD)"}
+                    <input type="number" min={0} max={2147483647} step={1} value={maxGuarantee}
+                           onChange={(e) => setMaxGuarantee(e.target.value)}
+                           className="mt-1 w-full bg-paper/40 border border-line rounded-lg px-3 py-2.5 text-xs text-ink" />
+                    <span className="mt-1 block font-normal text-muted">
+                      {lang === "ar" ? "أقصى ضمان تستطيع الشركة تقديمه لحصة واحدة. اتركه فارغًا إذا لم تعرفه."
+                        : "Montant que votre entreprise peut mobiliser pour un lot, indépendamment du budget cible. Laissez vide s’il est inconnu."}
+                    </span>
                   </label>
                   <label className="block text-xs font-bold text-ink sm:col-span-2">
                     {lang === "ar" ? "الشهادات (مفصولة بفواصل)" : "Certifications (séparées par ,)"}

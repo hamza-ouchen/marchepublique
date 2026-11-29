@@ -9,7 +9,7 @@ import { useRouter } from "next/navigation";
 import ChatPanel from "@/components/chat-panel";
 import OpportunityLots from "@/components/opportunity-lots";
 import { api } from "@/lib/api";
-import type { Opportunity } from "@/lib/types";
+import type { CompanyProfile, Opportunity } from "@/lib/types";
 import { clearAuth, getAuth } from "../lib";
 import BrandLoader from "../brand-loader";
 
@@ -159,14 +159,15 @@ const T: Record<Lang, Record<string, string>> = {
     profileSectorLabel: "Secteur principal",
     profileSizeLabel: "Taille d'entreprise",
     profileCityLabel: "Régions d'intervention (séparées par des virgules)",
-    profileGuaranteeLabel: "Capacité garantie provisoire max (MAD)",
+    profileGuaranteeLabel: "Caution provisoire maximale (MAD)",
+    profileGuaranteeHint: "Capacité par lot. Laissez vide si elle est inconnue. 0 indique qu’aucune caution ne peut être mobilisée.",
     profileKeywordsLabel: "Mots-clés d'activité (séparés par des virgules)",
     budgetMin: "Budget min (MAD)",
     budgetMax: "Budget max (MAD)",
     certsLabel: "Certifications (séparées par ,)",
     qualifLabel: "Qualification / classement",
     expLabel: "Années d'expérience",
-    profileNote: "Les recalculs s'appliqueront au prochain run du pipeline.",
+    profileNote: "Les conseils financiers s’actualisent après l’enregistrement. Le Match est recalculé au prochain passage du pipeline.",
     saveProfileBtn: "Enregistrer les modifications",
 
     alertsHeading: "Configuration des Alertes & Synthèse",
@@ -299,13 +300,14 @@ const T: Record<Lang, Record<string, string>> = {
     profileSizeLabel: "حجم الشركة",
     profileCityLabel: "مناطق التدخل (مفصولة بفواصل)",
     profileGuaranteeLabel: "الحد الأقصى للضمان المؤقت (درهم)",
+    profileGuaranteeHint: "السقف لحصة واحدة. اتركه فارغًا إذا كان مجهولًا. القيمة 0 تعني أن الشركة لا تستطيع تقديم ضمان.",
     profileKeywordsLabel: "الكلمات المفتاحية للنشاط (مفصولة بفواصل)",
     budgetMin: "الميزانية الدنيا (درهم)",
     budgetMax: "الميزانية القصوى (درهم)",
     certsLabel: "الشهادات (مفصولة بفواصل)",
     qualifLabel: "التصنيف",
     expLabel: "سنوات الخبرة",
-    profileNote: "ستطبق الحسابات الجديدة في المرور القادم للنظام.",
+    profileNote: "تتحدّث التوصيات المالية بعد الحفظ، وتُعاد حساب درجة المطابقة في دورة التحليل التالية.",
     saveProfileBtn: "حفظ التغييرات",
 
     alertsHeading: "إعداد التنبيهات والملخص",
@@ -663,18 +665,47 @@ export default function DashboardPage() {
   const [downloading, setDownloading] = useState<string | null>(null);
   const [notifOpen, setNotifOpen] = useState(false);
 
-  // profil (démo)
-  const [fName, setFName] = useState("Atlas Solutions");
-  const [fSector, setFSector] = useState<keyof typeof SECTORS>("it");
+  const [profile, setProfile] = useState<CompanyProfile | null>(null);
+  const [profileBusy, setProfileBusy] = useState(false);
+  const [profileError, setProfileError] = useState("");
+  const [fName, setFName] = useState("");
+  const [fSector, setFSector] = useState("");
   const [fSize, setFSize] = useState("pme");
-  const [fRegions, setFRegions] = useState("Casablanca, Rabat");
-  const [fGuarantee, setFGuarantee] = useState("50000");
-  const [fBudgetMin, setFBudgetMin] = useState("100000");
-  const [fBudgetMax, setFBudgetMax] = useState("3000000");
-  const [fCerts, setFCerts] = useState("ISO 9001");
-  const [fQualif, setFQualif] = useState("Classe II — Services");
-  const [fExp, setFExp] = useState("8");
-  const [fKeywords, setFKeywords] = useState("maintenance, informatique, support");
+  const [fRegions, setFRegions] = useState("");
+  const [fGuarantee, setFGuarantee] = useState("");
+  const [fBudgetMin, setFBudgetMin] = useState("");
+  const [fBudgetMax, setFBudgetMax] = useState("");
+  const [fCerts, setFCerts] = useState("");
+  const [fQualif, setFQualif] = useState("");
+  const [fExp, setFExp] = useState("");
+  const [fKeywords, setFKeywords] = useState("");
+
+  useEffect(() => {
+    if (tab !== "profile") return;
+    let current = true;
+    setProfileBusy(true);
+    setProfileError("");
+    api.profile().then((data) => {
+      if (!current) return;
+      setProfile(data);
+      setFName(data.name);
+      setFSector(data.sectors?.[0] ?? "");
+      setFSize(data.size ?? "pme");
+      setFRegions((data.regions ?? []).join(", "));
+      setFGuarantee(data.max_guarantee == null ? "" : String(data.max_guarantee));
+      setFBudgetMin(data.budget_min == null ? "" : String(data.budget_min));
+      setFBudgetMax(data.budget_max == null ? "" : String(data.budget_max));
+      setFCerts((data.certifications ?? []).join(", "));
+      setFQualif(data.qualification ?? "");
+      setFExp(data.experience_years == null ? "" : String(data.experience_years));
+      setFKeywords((data.keywords ?? []).join(", "));
+    }).catch((err: Error) => {
+      if (current) { setProfile(null); setProfileError(err.message); }
+    }).finally(() => {
+      if (current) setProfileBusy(false);
+    });
+    return () => { current = false; };
+  }, [tab]);
 
   // alertes (démo)
   const [waEnabled, setWaEnabled] = useState(true);
@@ -687,6 +718,36 @@ export default function DashboardPage() {
     setToast(msg);
     if (toastTimer.current) clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(""), 3200);
+  }
+
+  async function saveProfile() {
+    if (!profile || profileBusy) return;
+    const list = (value: string) => value.split(",").map((item) => item.trim()).filter(Boolean);
+    const number = (value: string) => value === "" ? null : Number(value);
+    const budgetMin = number(fBudgetMin);
+    const budgetMax = number(fBudgetMax);
+    if (budgetMin !== null && budgetMax !== null && budgetMin > budgetMax) {
+      setProfileError(lang === "fr" ? "Le budget minimum dépasse le budget maximum." : "الحد الأدنى للميزانية يتجاوز الحد الأقصى.");
+      return;
+    }
+    setProfileError("");
+    setProfileBusy(true);
+    try {
+      const saved = await api.updateProfile({
+        name: fName.trim(), sectors: Array.from(new Set([fSector, ...(profile.sectors ?? []).slice(1)].filter(Boolean))),
+        size: fSize, regions: list(fRegions), keywords: list(fKeywords),
+        max_guarantee: number(fGuarantee), budget_min: budgetMin, budget_max: budgetMax,
+        certifications: list(fCerts), qualification: fQualif.trim() || null, experience_years: number(fExp),
+      });
+      setProfile(saved);
+      setCompanyName(saved.name);
+      showToast(t("profileSavedToast"));
+      void api.dashboard().then((data) => setOpps(data.opportunities.map(toOpp))).catch(() => {});
+    } catch (err) {
+      setProfileError(err instanceof Error ? err.message : "Erreur");
+    } finally {
+      setProfileBusy(false);
+    }
   }
 
   async function downloadOriginal(reference: string) {
@@ -1320,20 +1381,22 @@ export default function DashboardPage() {
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            showToast(t("profileSavedToast"));
+            void saveProfile();
           }}
           className="space-y-4"
         >
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {profileError && <p role="alert" className="text-xs text-red-700">{profileError}</p>}
+          <fieldset disabled={!profile || profileBusy} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <label className="block text-xs font-bold text-ink">
               {t("profileNameLabel")}
-              <input value={fName} onChange={(e) => setFName(e.target.value)}
+              <input required value={fName} onChange={(e) => setFName(e.target.value)}
                 className="mt-1 w-full bg-paper/50 border border-line rounded px-3 py-2 text-xs font-semibold text-ink" />
             </label>
             <label className="block text-xs font-bold text-ink">
               {t("profileSectorLabel")}
-              <select value={fSector} onChange={(e) => setFSector(e.target.value as keyof typeof SECTORS)}
+              <select value={fSector} onChange={(e) => setFSector(e.target.value)}
                 className="mt-1 w-full bg-paper/50 border border-line rounded px-3 py-2 text-xs font-semibold text-ink">
+                {(!fSector || !(fSector in SECTORS)) && <option value={fSector}>{fSector || "—"}</option>}
                 {sectors.map((s) => (
                   <option key={s} value={s}>{SECTORS[s][lang]}</option>
                 ))}
@@ -1355,8 +1418,9 @@ export default function DashboardPage() {
             </label>
             <label className="block text-xs font-bold text-ink">
               {t("profileGuaranteeLabel")}
-              <input type="number" min={0} value={fGuarantee} onChange={(e) => setFGuarantee(e.target.value)}
+              <input type="number" min={0} max={2147483647} step={1} value={fGuarantee} onChange={(e) => setFGuarantee(e.target.value)}
                 className="mt-1 w-full bg-paper/50 border border-line rounded px-3 py-2 text-xs font-semibold text-ink" />
+              <span className="mt-1 block font-normal text-muted">{t("profileGuaranteeHint")}</span>
             </label>
             <label className="block text-xs font-bold text-ink">
               {t("budgetMin")}
@@ -1388,10 +1452,10 @@ export default function DashboardPage() {
               <input value={fKeywords} onChange={(e) => setFKeywords(e.target.value)} placeholder="maintenance, informatique"
                 className="mt-1 w-full bg-paper/50 border border-line rounded px-3 py-2 text-xs font-semibold text-ink" />
             </label>
-          </div>
+          </fieldset>
           <div className="pt-4 border-t border-line flex items-center justify-between">
             <span className="text-[11px] text-muted">{t("profileNote")}</span>
-            <button type="submit"
+            <button type="submit" disabled={!profile || profileBusy}
               className="bg-greenbrand hover:bg-[#18553f] text-white px-5 py-2 rounded text-xs font-bold transition-all shadow-sm">
               {t("saveProfileBtn")}
             </button>

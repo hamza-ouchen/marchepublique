@@ -27,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "02-backend"))
 sys.path.insert(0, str(ROOT / "04-langgraph"))
 from inspecteur.tender_lots import extract_lots, is_multi_lot  # noqa: E402
+from lot_finance import lot_financial_status  # noqa: E402
 _env = ROOT / "02-backend" / ".env"
 for _l in _env.read_text(encoding="utf-8").splitlines():
     _l = _l.strip()
@@ -237,21 +238,12 @@ def score_lots(tender: dict, company: dict) -> list[dict]:
             "montant_mad": amount, "caution_mad": guarantee, "delai_jours": duration,
             "qualifications_exigees": [], "extraction": {"signals": signals},
         }, company) if scope else None
-        cap = company.get("budget_max") or company.get("capacite_mad")
-        minimum = company.get("budget_min")
-        guarantee_cap = company.get("max_guarantee")
         assessments.append({
             **lot,
             "match_score": assessed["match_total"] if assessed else (0 if scope else None),
             "factors": assessed["composantes"] if assessed else {},
             "confidence": assessed["composantes"]["confiance"] if assessed else None,
-            "budget_status": "unknown" if amount is None or not (cap or minimum) else (
-                "above" if cap and amount > float(cap) else "below" if minimum and amount < float(minimum) else "within"
-            ),
-            "guarantee_status": "unknown" if guarantee is None else (
-                "not_required" if guarantee == 0 else "capacity_unknown" if guarantee_cap is None
-                else "within" if guarantee <= float(guarantee_cap) else "above"
-            ),
+            **lot_financial_status(lot, company),
         })
     return assessments
 
