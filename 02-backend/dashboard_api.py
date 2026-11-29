@@ -97,68 +97,28 @@ def _statut_ui(valeur: str | None) -> str:
             "perdu": "submitted"}.get(valeur or "", "study")
 
 
-def _recommandations(row: dict[str, Any], controles: dict[str, Any],
-                     risques: list[str]) -> list[str]:
-    """Recommandations opérationnelles, sans inventer de risque documentaire."""
-    if row.get("offer_type") == "bon_de_commande":
-        return [
-            "Comparer les caractéristiques minimales de l’avis à la fiche fabricant.",
-            "Vérifier la disponibilité, le délai de livraison et les justificatifs demandés avant de chiffrer.",
-        ]
-    recommandations: list[str] = []
-    score = int(row.get("match_total") or 0)
-    verdict = (row.get("verdict") or "A_ETUDIER").upper()
-    if verdict != "GO" or score < 75:
-        recommandations.append(
-            "Réaliser une revue complète du dossier de consultation avant dépôt : "
-            "vérifier les pièces administratives, les qualifications et le délai d’exécution."
-        )
-    if controles.get("caution_vs_capacite") in {"risque", "inconnu", "ko"}:
-        recommandations.append(
-            "Valider la caution provisoire auprès de la banque et vérifier qu’elle "
-            "reste compatible avec votre capacité financière."
-        )
-    if controles.get("qualifications") in {"risque", "inconnu", "ko"}:
-        recommandations.append(
-            "Rassembler les attestations et qualifications exigées, puis les joindre "
-            "au dossier avant la date limite de remise."
-        )
-    if controles.get("delai_atteignable") in {"risque", "inconnu", "ko"}:
-        recommandations.append(
-            "Confirmer la faisabilité du planning avec l’équipe opérationnelle "
-            "avant de s’engager."
-        )
-    if not recommandations:
-        recommandations.append(
-            "Conserver une copie horodatée du dossier déposé et suivre la publication "
-            "des résultats sur le portail officiel."
-        )
-    if controles.get("_confiance") == "faible":
-        recommandations.append(
-            "Télécharger les pièces officielles (CPS, CCTP, additifs) pour renforcer "
-            "la fiabilité de l’analyse avant décision finale."
-        )
-    return recommandations[:4]
+_LEGACY_CHECKLIST = {
+    "vérifier les qualifications dans le cps et les additifs",
+    "vérifier le détail des lots et sous-lots avant dépôt",
+    "contrôler les pièces administratives exigées par l'avis",
+    "vérifier les conditions de remise et la date limite dans le dossier officiel",
+    "vérifier le délai d'exécution dans l'avis officiel et le cctp",
+    "vérifier le délai de livraison ou d’exécution avec l’équipe chargée du lot",
+    "confirmer la caution et la capacité financière dans l'avis et les documents officiels",
+}
 
 
 def _conseil(row: dict[str, Any], opportunite: dict[str, Any]) -> str:
     verdict = opportunite["verdict"]
     score = opportunite["match_score"]
     if verdict == "go":
-        return (
-            f"Dossier prometteur (score {score}/100). Lancez la préparation administrative "
-            "sans attendre, tout en contrôlant une dernière fois la caution et les pièces citées."
-        )
+        return f"Dossier prometteur (score {score}/100). Les pièces et exigences publiées figurent dans le rapport."
     if verdict == "nogo":
         return (
             f"Score {score}/100 et contrôles bloquants : mieux vaut ne pas engager de moyens "
             "sur cette affaire, sauf modification officielle du dossier."
         )
-    return (
-        f"Score {score}/100 : le dossier mérite une étude documentaire approfondie. "
-        "Sou9na n’affirme aucune pénalité ni retard : utilisez la liste « points à vérifier » "
-        "comme checklist avant toute décision."
-    )
+    return f"Score {score}/100. Le rapport détaille les exigences publiées et les informations qui restent à établir."
 
 
 def _opportunite(row: dict[str, Any]) -> dict[str, Any]:
@@ -169,7 +129,8 @@ def _opportunite(row: dict[str, Any]) -> dict[str, Any]:
                      if isinstance(item, dict) and (item.get("pages") or item.get("source_url"))), None)
     raisons = [j.get("constat") for j in justifs
                if isinstance(j, dict) and j.get("constat")][:3]
-    risques = _objet(row.get("risques_a_verifier"), []) or []
+    risques = [risk for risk in (_objet(row.get("risques_a_verifier"), []) or [])
+               if str(risk).casefold() not in _LEGACY_CHECKLIST]
     if row.get("offer_type") == "bon_de_commande":
         risques = [
             risk for risk in risques
@@ -193,6 +154,11 @@ def _opportunite(row: dict[str, Any]) -> dict[str, Any]:
         ) and item["number"] in by_number else item for item in lots]
     best = next((item for item in lots if item.get("number") == composantes.get("best_lot")
                  and item.get("match_score") is not None), None)
+    if best:
+        if best.get("guarantee_mad") is not None:
+            risques = [r for r in risques if r != "caution non confirmée dans le dossier officiel"]
+        if best.get("estimate_mad") is not None:
+            risques = [r for r in risques if r != "budget estimatif non confirmé dans le dossier officiel"]
     lot_analysis_pending = multi_lot and best is None
     if lot_analysis_pending:
         risques = []
@@ -225,7 +191,7 @@ def _opportunite(row: dict[str, Any]) -> dict[str, Any]:
             row.get("verdict") or "A_ETUDIER", "study"),
         "risks": [str(x) for x in risques],
         "reasons": [str(x) for x in raisons],
-        "recommendations": [] if lot_analysis_pending else _recommandations(row, controles, risques),
+        "recommendations": [],
         "advice": "Analyse par lot en attente de recalcul." if lot_analysis_pending else _conseil(row, {
             "verdict": {"GO": "go", "A_ETUDIER": "study", "NO_GO": "nogo"}.get(
                 row.get("verdict") or "A_ETUDIER", "study"),
@@ -426,9 +392,14 @@ def _detail_opportunite(reference: str, scope: str | None) -> dict[str, Any]:
     )
     documents = db_cps.query(
         """
-        SELECT id, doc_type, filename, statut, char_count, sections, extracted_text
+        SELECT id, doc_type, filename, statut, char_count, sections,
+               left(extracted_text, 260000) AS extracted_text
         FROM tender_documents WHERE reference = %s
-        ORDER BY (doc_type = 'CPS') DESC, char_count DESC NULLS LAST, id DESC LIMIT 8
+        ORDER BY CASE
+          WHEN doc_type = 'ADDITIF' OR filename ~* '(additif|rectificatif)' THEN 0
+          WHEN doc_type IN ('CPS', 'RC') OR filename ~* '(^rc[_. -]|r[eé]glement)' THEN 1
+          WHEN doc_type = 'AVIS' THEN 2
+          ELSE 3 END, char_count DESC NULLS LAST, id DESC LIMIT 32
         """, (reference,),
     )
     sections = db_cps.query(
@@ -443,10 +414,14 @@ def _detail_opportunite(reference: str, scope: str | None) -> dict[str, Any]:
     justifications = _objet(row.get("justifications"), []) or []
     extraction = _objet(row.get("extraction"), {}) or {}
     points = list(opportunite["risks"])
-    if extraction.get("penalty_text"):
-        points.insert(0, "Pénalités mentionnées dans le dossier : " + str(extraction["penalty_text"])[:220])
-    if extraction.get("visit"):
-        points.insert(0, "Visite / reconnaissance mentionnée : " + str(extraction["visit"])[:220])
+    actions = build_actions(opportunite, sections, _objet(row.get("controles"), {}), documents)
+    penalty = next((item for item in actions if item["title"] == "Pénalités de retard prévues par le dossier"), None)
+    if penalty:
+        points = [point for point in points if not point.startswith("pénalités de retard mentionnées")]
+    elif extraction.get("penalty_text"):
+        points.insert(0, "Le passage relatif aux pénalités a été repéré, mais sa clause et sa page restent à établir.")
+    if extraction.get("visit") and not any(item["title"] == "Modalités de visite" for item in actions):
+        points.insert(0, "Une visite est mentionnée, mais les données extraites ne permettent pas d’établir si elle est obligatoire.")
     return {
         "company": {"company_id": company_id,
                     "nom": entreprise[0]["nom"] if entreprise else "Entreprise"},
@@ -458,7 +433,7 @@ def _detail_opportunite(reference: str, scope: str | None) -> dict[str, Any]:
             "advice": opportunite["advice"],
             "points_to_verify": points,
             "evidence": justifications,
-            "actions": build_actions(opportunite, sections, _objet(row.get("controles"), {})),
+            "actions": actions,
             "score_note": score_note,
         },
         "documents": [{
@@ -468,7 +443,7 @@ def _detail_opportunite(reference: str, scope: str | None) -> dict[str, Any]:
             "char_count": d.get("char_count") or 0,
             "sections": d.get("sections") or 0,
             "excerpt": (d.get("extracted_text") or "")[:900],
-        } for d in documents],
+        } for d in documents[:8]],
         "sections": [{
             "numero": s.get("numero") or "",
             "titre": s.get("titre") or "",
@@ -570,21 +545,23 @@ def _pdf_report(detail: dict[str, Any]) -> bytes:
         pdf.linkURL(source, (45, y - 2, 45 + pdf.stringWidth(label, "Helvetica-Bold", 9), y + 10))
         ecrire(label, 9, True, vert, 17)
 
-    titre("Plan d’action")
+    titre("Exigences et pièces à remettre")
     for item in a["actions"]:
         if y < 130:
             pdf.showPage()
             y = 800
         badge = {"published": "Publié", "document": "Extrait de la pièce", "verify": "À vérifier"}[item["status"]]
         ecrire(f"{badge} · {item['title']}", 10, True, encre)
-        ecrire(item["action"], 9, False, encre)
-        excerpt = item.get("excerpt")
-        if excerpt and not re.search(r"[\u0600-\u06ff]", excerpt):
-            ecrire(excerpt, 8, False, gris, 11)
         ref = item["source"]
         parts = [ref.get("filename") or ref.get("reference"), ref.get("article"),
                  f"p. {ref['pages']}" if ref.get("pages") else None]
-        ecrire("Source : " + " · ".join(str(part) for part in parts if part), 8, False, gris, 18)
+        ecrire("Source : " + " · ".join(str(part) for part in parts if part), 8, False, gris, 13)
+        for line in item["action"].split(" • "):
+            ecrire(line, 9, False, encre, 12)
+        excerpt = item.get("excerpt")
+        if excerpt and not re.search(r"[\u0600-\u06ff]", excerpt):
+            ecrire(excerpt, 8, False, gris, 11)
+        y -= 5
 
     if a["points_to_verify"]:
         titre("Vérifications complémentaires")

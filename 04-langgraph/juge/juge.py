@@ -263,7 +263,7 @@ def juger(date_cible: str, company: str | None = None) -> dict[str, Any]:
                 "reference": "cctp du dossier officiel",
             })
 
-        # --- Risques (≥ 3 si A_ETUDIER) ---
+        # --- Risques établis lors des contrôles ---
         risques: list[str] = []
         extraction = _dict(tender.get("extraction"))
         if verdict == "A_ETUDIER":
@@ -278,7 +278,7 @@ def juger(date_cible: str, company: str | None = None) -> dict[str, Any]:
             if ctrl_ice == "risque":
                 risques.append("confirmer la capacité financière avec un partenaire")
             if ctrl_qual == "inconnu":
-                risques.append("vérifier les qualifications dans le CPS et les additifs")
+                risques.append("La comparaison des qualifications avec le profil de l’entreprise reste à établir.")
             if ctrl_qual == "risque":
                 risques.append(f"obtenir l'attestation manquante ({', '.join(manquantes)}) avant la remise")
             if ctrl_delai == "inconnu":
@@ -296,15 +296,6 @@ def juger(date_cible: str, company: str | None = None) -> dict[str, Any]:
                 risques.append("caution non confirmée dans le dossier officiel")
             if _nombre(extraction.get("budget_mad")) is None:
                 risques.append("budget estimatif non confirmé dans le dossier officiel")
-            for repli in (
-                "vérifier le détail des lots et sous-lots avant dépôt",
-                "contrôler les pièces administratives exigées par l'avis",
-                "vérifier les conditions de remise et la date limite dans le dossier officiel",
-            ):
-                if len(risques) >= 3:
-                    break
-                if repli not in risques:
-                    risques.append(repli)
 
         verdict_rows.append({
             "company_id": company_id,

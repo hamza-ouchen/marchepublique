@@ -100,7 +100,6 @@ def test_caution_inconnue_bloque_le_go(monkeypatch, valeur):
     assert controles["caution_vs_capacite"] == "inconnu"
     assert any("caution" in j["constat"].lower() for j in ecrits[0]["justifications"])
     assert any("caution" in r.lower() for r in ecrits[0]["risques_a_verifier"])
-    assert len(ecrits[0]["risques_a_verifier"]) >= 3
 
 
 @pytest.mark.parametrize("valeur", [0, None, ABSENT])
@@ -115,7 +114,6 @@ def test_montant_inconnu_bloque_le_go(monkeypatch, valeur):
     assert any("montant" in j["constat"].lower() or "attestation" in j["constat"].lower()
                for j in ecrits[0]["justifications"])
     assert any("montant" in r.lower() for r in ecrits[0]["risques_a_verifier"])
-    assert len(ecrits[0]["risques_a_verifier"]) >= 3
 
 
 @pytest.mark.parametrize("valeur", [None, [], ABSENT])
@@ -129,7 +127,8 @@ def test_qualifications_inconnues_bloquent_le_go(monkeypatch, valeur):
     assert any("qualification" in j["constat"].lower()
                for j in ecrits[0]["justifications"])
     assert any("qualification" in r.lower() for r in ecrits[0]["risques_a_verifier"])
-    assert len(ecrits[0]["risques_a_verifier"]) >= 3
+    assert all("sous-lots" not in risk and "pièces administratives" not in risk
+               for risk in ecrits[0]["risques_a_verifier"])
 
 
 @pytest.mark.parametrize("valeur", [0, None, ABSENT])
@@ -142,7 +141,6 @@ def test_delai_inconnu_bloque_le_go(monkeypatch, valeur):
     assert ecrits[0]["controles"]["delai_atteignable"] == "inconnu"
     assert any("délai" in j["constat"].lower() for j in ecrits[0]["justifications"])
     assert any("délai" in r.lower() for r in ecrits[0]["risques_a_verifier"])
-    assert len(ecrits[0]["risques_a_verifier"]) >= 3
 
 
 def test_zero_extrait_nest_pas_une_preuve_de_confiance(monkeypatch):
