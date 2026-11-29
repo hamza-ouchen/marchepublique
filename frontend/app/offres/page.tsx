@@ -64,10 +64,25 @@ export default function OfferDetailPage() {
       return;
     }
     setReference(ref);
-    let current = true;
-    api.opportunityDetail(ref).then((result) => { if (current) setDetail(result); })
-      .catch((err: Error) => { if (current) setError(err.message || "Dossier indisponible."); });
-    return () => { current = false; };
+    let request = 0;
+    function refresh() {
+      const id = ++request;
+      api.opportunityDetail(ref).then((result) => {
+        if (id !== request) return;
+        setDetail(result);
+        setError("");
+      }).catch((err: Error) => {
+        if (id !== request) return;
+        setDetail(null);
+        setError(err.message || "Dossier indisponible.");
+      });
+    }
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => {
+      request += 1;
+      window.removeEventListener("focus", refresh);
+    };
   }, []);
 
   async function download(kind: "zip" | "pdf") {
@@ -128,9 +143,14 @@ export default function OfferDetailPage() {
               <p className="mt-4 max-w-3xl text-sm leading-relaxed text-emerald-50/80">{o.buyer.fr}</p>
             </div>
             <div className="border-t border-white/20 pt-5 lg:border-s lg:border-t-0 lg:ps-6 lg:pt-0">
-              <p className="text-xs font-semibold text-emerald-100/75">{o.best_lot ? `Match · lot ${o.best_lot}` : "Match"}</p>
+              <p className="text-sm font-semibold text-emerald-100/90">{o.best_lot ? `Meilleur lot · Lot ${o.best_lot}` : "Match"}</p>
               <p className="mt-1 font-display text-5xl leading-none">{score ?? "—"}{score !== null && <span className="text-lg text-emerald-100/65"> /100</span>}</p>
               <p className="mt-3 text-sm font-semibold">{o.verdict === "go" ? "À préparer" : o.verdict === "nogo" ? "À écarter" : "À étudier"}</p>
+              {o.budget_status === "above" && <p className="mt-1 text-sm font-semibold text-amber-200">Hors budget</p>}
+              {o.decision_reason && <p className="mt-1 text-sm leading-relaxed text-emerald-50">{o.decision_reason}</p>}
+              {!o.multi_lot && !!o.evidence_gaps?.length && <p className="mt-1 text-sm text-amber-200">
+                À vérifier · {o.evidence_gaps.map((field) => field === "quantities" ? "quantités" : "pièces à remettre").join(" · ")}
+              </p>}
             </div>
           </div>
           <dl className="grid grid-cols-2 gap-x-6 gap-y-4 border-t border-white/15 bg-black/10 px-6 py-5 text-sm sm:px-9 lg:grid-cols-4">

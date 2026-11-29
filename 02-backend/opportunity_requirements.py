@@ -21,6 +21,16 @@ _SUBMISSION = re.compile(r"pieces justificatives a fournir|(?:presentation|conte
 _TECH_DOCUMENTATION = re.compile(r"(?:depot|presentation).{0,45}documentation technique")
 _TECH_SPECS = re.compile(r"prescriptions techniques|specifications techniques")
 _SPECS_END = re.compile(r"^page\s+\d+\s*(?:et\s+)?derniere\b|^(?:annexe|bordereau des prix|signe par)\b")
+_QUALIFICATION_CODE = re.compile(
+    r"\b(?:iso(?:\s*/\s*iec)?\s*\d{4,5}(?::\d{4})?|"
+    r"(?:qualification|agrement)\s+(?:n[°o.]?\s*)?([a-z]{1,4}(?:[.-]?\d+)+))\b", re.I
+)
+_NO_QUALIFICATION = re.compile(
+    r"\b(?:aucun(?:e)? (?:qualification|classification|agrement)(?: (?:particuliere?|specifique))? "
+    r"(?:n'est |n.est )?(?:exigee?|requis(?:e)?)|(?:qualification|agrement)\s*:\s*(?:neant|sans objet))\b"
+)
+_TECHNICAL_CONDITION = re.compile(r"\b(?:certificat(?:ion)?|classification|agrement|qualification|references?\s+(?:de |similaires)|experience|attestations?\s+de\s+reference|capacites?\s+techniques?)\b")
+_MANDATORY = re.compile(r"\b(?:doit|doivent|exige[es]*|requis[es]*|obligatoire[ s]*|disposer de|titulaire de)\b")
 _SUBSECTION = (
     (r"^i\.\s*le premier dossier", "Pièces signées et premier dossier électronique"),
     (r"^a[.)]\s*le dossier administratif", "Pièces administratives demandées"),
@@ -108,7 +118,7 @@ def _parts(clause):
         yield title, lines
 
 
-def _rows(lines, lot_number=None):
+def _rows(lines, lot_number=None, *, unresolved=None):
     table = False
     for page, line in lines:
         if scope := _LOT.match(line):
@@ -118,17 +128,75 @@ def _rows(lines, lot_number=None):
             table = True
         elif table and lot_number and (row := _ROW.fullmatch(line)):
             yield lot_number, page, row[1], row[2], row[3]
+        elif table and lot_number and unresolved is not None and (row := re.match(r"^(\d{1,4})\s+\D", line)):
+            unresolved[lot_number].add(row[1])
         elif table and not line.isdigit():
             table = False
 
 
-def build_requirements(offer, documents):
+def _qualification_evidence(offer, doc, clause, file_lot, technical=False):
+    by_lot = defaultdict(list)
+    lot = file_lot
+    for page, line in clause.lines:
+        if scope := _LOT.match(line):
+            lot = int(scope[1])
+            line = line[scope.end():].strip()
+        if line:
+            by_lot[lot].append((page, line))
+    for lot, lines in by_lot.items():
+        body = folded(_text(lines).replace(" • ", "; "))
+        keys = []
+        unresolved = False
+        for statement in re.split(r"(?<=[.;])\s+|\s+•\s+", body):
+            if _NO_QUALIFICATION.search(statement):
+                continue
+            codes = [match[1] or match[0] for match in _QUALIFICATION_CODE.finditer(statement)]
+            if codes and _MANDATORY.search(statement) and not re.search(r"\b(?:ou|equivalent|facultatif|non exige|n.est pas|lots?\s+n?[°o.]?\s*\d)\b", statement):
+                keys.extend(code.upper() for code in codes)
+                unresolved |= bool(re.search(r"\b(?:classe|categorie|references?|experience)\b", statement))
+            elif _TECHNICAL_CONDITION.search(statement) and (not technical or _MANDATORY.search(statement)):
+                unresolved = True
+        explicit_none = bool(_NO_QUALIFICATION.search(body))
+        if technical and not (keys or unresolved or explicit_none):
+            continue
+        yield {
+            "lot": lot, "keys": keys,
+            "explicit": bool(keys) or explicit_none, "unresolved": unresolved,
+            **_item(offer, "Qualifications et conditions", _text(lines), doc, clause.article, lines),
+        }
+
+
+def decision_evidence(offer, documents):
+    qualifications = []
+    actions = build_requirements(offer, documents, qualifications=qualifications)
+    numbers = [lot["number"] for lot in offer.get("lots", [])] or [None]
+    amended = any(item["title"].startswith("Portée du rectificatif") for item in actions)
+    result = {}
+    for number in numbers:
+        entries = [item for item in qualifications if item["lot"] is None or item["lot"] == number]
+        keys = sorted({key for item in entries for key in item["keys"]})
+        scoped = [item for item in actions if item.get("lot") in (None, number)]
+        result[number] = {
+            "qualification_keys": keys,
+            "qualification_complete": any(item["explicit"] for item in entries)
+            and not any(item["unresolved"] for item in entries) and not amended,
+            "qualification_sources": [{"source": item["source"], "text": item["action"]} for item in entries],
+            "checklist": not amended and any(item.get("category") == "submission" for item in scoped),
+            "quantities": not amended and any(item.get("category") == "quantities" for item in scoped)
+            and not any(item.get("category") == "quantity_conflict" for item in scoped),
+            "scope_text": " ".join(item["action"] for item in scoped if item.get("category") == "quantities"),
+        }
+    return result
+
+
+def build_requirements(offer, documents, *, qualifications=None):
     actions, pending = [], []
     seen_clauses = set()
     found = set()
     lot_rows = defaultdict(dict)
     alternatives = defaultdict(dict)
     conflicts = defaultdict(set)
+    unresolved_rows = defaultdict(set)
     for doc in documents:
         name = doc.get("filename") or ""
         if doc.get("doc_type") == "ADDITIF" or re.search(r"additif|rectificatif", name, re.I):
@@ -139,8 +207,10 @@ def build_requirements(offer, documents):
                 pending.append(_item(offer, f"Portée du rectificatif · {name}", reason, doc, status="verify"))
             continue
         lines = list(_lines(doc))
+        file_scope = _LOT_FILE.search(name)
+        file_lot = int(file_scope[1]) if file_scope else None
         if re.match(r"^(?:bdpe|bpu|bordereau)", name, re.I) and (scope := _LOT_FILE.search(name)):
-            for lot, page, number, label, quantity in _rows(lines, int(scope[1])):
+            for lot, page, number, label, quantity in _rows(lines, int(scope[1]), unresolved=unresolved_rows):
                 alternatives[lot].setdefault(number, (page, label, quantity, doc, None))
             continue
         for clause in _clauses(lines):
@@ -150,9 +220,13 @@ def build_requirements(offer, documents):
             if _ELIGIBILITY.search(key) and clause.lines:
                 groups = [(f"Qualifications et conditions · {clause.heading}", clause.lines)]
                 found.add("qualifications")
+                if qualifications is not None:
+                    qualifications.extend(_qualification_evidence(offer, doc, clause, file_lot))
             elif _SUBMISSION.search(key) and clause.lines:
                 groups = list(_parts(clause))
                 found.add("documents")
+                if qualifications is not None:
+                    qualifications.extend(_qualification_evidence(offer, doc, clause, file_lot, technical=True))
             elif _TECH_DOCUMENTATION.search(key):
                 relevant = []
                 for page, line in clause.lines:
@@ -163,7 +237,8 @@ def build_requirements(offer, documents):
             elif key.startswith("penalites de retard"):
                 groups = [("Pénalités de retard prévues par le dossier", clause.lines)]
             elif re.search(r"consistance|detail des (?:lots|fournitures)|designation des", key):
-                for lot, page, number, label, quantity in _rows(clause.lines):
+                default_lot = file_lot or (1 if not offer.get("multi_lot") and not offer.get("lots") else None)
+                for lot, page, number, label, quantity in _rows(clause.lines, default_lot, unresolved=unresolved_rows):
                     old = lot_rows[lot].setdefault(number, (page, label, quantity, *source))
                     if old[2] != quantity:
                         conflicts[lot].add(number)
@@ -187,23 +262,31 @@ def build_requirements(offer, documents):
                 text = _text(content)
                 if folded(text) not in seen_clauses:
                     seen_clauses.add(folded(text))
-                    actions.append(_item(offer, title, text, *source, content))
+                    action = _item(offer, title, text, *source, content)
+                    if _SUBMISSION.search(key):
+                        action.update(category="submission", lot=file_lot)
+                    actions.append(action)
 
-    scope = {lot["number"] for lot in offer.get("lots", [])} | lot_rows.keys() | alternatives.keys()
+    scope = {lot["number"] for lot in offer.get("lots", [])} | lot_rows.keys() | alternatives.keys() | unresolved_rows.keys()
     for lot in sorted(scope):
         rows = lot_rows.get(lot, {})
         alternate = alternatives.get(lot, {})
         conflicts[lot].update(number for number in rows.keys() & alternate.keys()
                               if rows[number][2] != alternate[number][2])
         rows = {**alternate, **rows}
+        missing = unresolved_rows[lot] - rows.keys()
+        if missing:
+            pending.append({**_item(offer, f"Lot {lot} · quantités non établies",
+                                     f"Quantité illisible pour les articles {', '.join(sorted(missing, key=int))}.",
+                                     status="verify"), "category": "quantity_conflict", "lot": lot if offer.get("lots") else None})
         if conflicts[lot]:
             disputed = ", ".join(sorted(conflicts[lot], key=int))
-            pending.append(_item(offer, f"Lot {lot} · quantités divergentes",
+            pending.append({**_item(offer, f"Lot {lot} · quantités divergentes",
                                  f"Les pièces donnent des quantités différentes pour les articles {disputed}.",
-                                 status="verify"))
+                                 status="verify"), "category": "quantity_conflict", "lot": lot if offer.get("lots") else None})
             rows = {number: row for number, row in rows.items() if number not in conflicts[lot]}
         if not rows:
-            if not conflicts[lot]:
+            if not conflicts[lot] and not missing:
                 pending.append(_item(offer, f"Lot {lot} · quantités non établies",
                                      "Aucun tableau lisible n’associe les désignations et les quantités à ce lot.",
                                      status="verify"))
@@ -213,8 +296,9 @@ def build_requirements(offer, documents):
             by_page[page, doc.get("filename"), article].append(f"{number}. {label} × {quantity}")
         for index, ((page, filename, article), items) in enumerate(by_page.items(), 1):
             suffix = f" · p. {page}" if page is not None and len(by_page) > 1 else (f" · partie {index}" if len(by_page) > 1 else "")
-            actions.append(_item(offer, f"Lot {lot} · articles et quantités{suffix}", " • ".join(items),
-                                 {"filename": filename}, article, [(page, "")]))
+            actions.append({**_item(offer, f"Lot {lot} · articles et quantités{suffix}", " • ".join(items),
+                                    {"filename": filename}, article, [(page, "")]),
+                            "category": "quantities", "lot": lot if offer.get("lots") else None})
     if offer["opportunity_type"] != "bon_commande":
         for category, title in (("qualifications", "Qualifications non établies"), ("documents", "Pièces à remettre non établies")):
             if category not in found:

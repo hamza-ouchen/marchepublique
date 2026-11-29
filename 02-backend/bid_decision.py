@@ -21,7 +21,10 @@ def build_bid_actions(offer, company, requirements):
                 "article": f"Article {source['article']}" if source.get("article") else None}
 
     lots = offer.get("lots") or []
+    execution_risks = {}
     for lot in lots:
+        if lot.get("sector_status") == "outside_sector":
+            continue
         number = lot["number"]
         label = f"Lot {number}"
         guarantee_status, budget_status = lot.get("guarantee_status"), lot.get("budget_status")
@@ -42,7 +45,7 @@ def build_bid_actions(offer, company, requirements):
             add(f"{label} · Décision en attente de chiffrage",
                 "Consolider les postes du bordereau et la marge attendue avant d’engager la préparation.",
                 lot_source(lot, "estimate_mad"), "decision")
-        else:
+        elif lot.get("verdict") in (None, "go"):
             text = ("Le dossier indique une dispense de caution." if guarantee_status == "not_required" else
                     f"La caution de {_mad(guarantee)} est dans votre plafond de {_mad(company['max_guarantee'])}.")
             add(f"{label} · Priorité à la préparation",
@@ -63,9 +66,14 @@ def build_bid_actions(offer, company, requirements):
             term = execution["label"]
             if execution.get("starts_from"):
                 term += " (point de départ : " + execution["starts_from"] + ")"
-            add(f"{label} · Risque de disponibilité",
-                f"Le délai publié est de {term}. Demander des délais écrits aux fournisseurs et intégrer une marge "
-                "pour la livraison ou le remplacement des articles.", lot_source(lot, "execution"), "risk")
+            source = lot_source(lot, "execution")
+            key = (term, source.get("filename"), source.get("article"), source.get("pages"))
+            execution_risks.setdefault(key, (source, []))[1].append(str(number))
+    for (term, _, _, _), (source, numbers) in execution_risks.items():
+        label = ("Lot " if len(numbers) == 1 else "Lots ") + ", ".join(numbers)
+        add(f"{label} · Risque de disponibilité",
+            f"Le délai publié est de {term}. Demander des délais écrits aux fournisseurs et intégrer une marge "
+            "pour la livraison ou le remplacement des articles.", source, "risk")
 
     by_title = {item["title"]: item for item in requirements if item["status"] == "document"}
     technical = by_title.get("Documentation technique par article")

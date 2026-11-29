@@ -3,8 +3,10 @@ import type { Lang, OpportunityLot } from "@/lib/types";
 const text = {
   fr: {
     title: "Analyse par lot", lot: "Lot", pending: "À confirmer", match: "Match",
+    outside: "Hors secteur", go: "GO", study: "À étudier", nogo: "NO-GO",
+    verify: "À vérifier", quantities: "quantités", checklist: "pièces à remettre",
     estimate_mad: "Estimation", guarantee_mad: "Caution provisoire", execution: "Exécution",
-    above: "Au-dessus du budget cible", below: "En dessous du budget cible",
+    above: "Hors budget", below: "En dessous du budget cible",
     capacity_unknown: "Capacité de caution à confirmer", caution_above: "Caution au-dessus du plafond déclaré",
     not_required: "Non exigée", conflict: "Sources contradictoires", page: "p.", serviceOrder: "ordre de service",
     factors: "Facteurs du Match", secteur: "Secteur", region: "Zone", capacite: "Budget cible",
@@ -12,6 +14,8 @@ const text = {
   },
   ar: {
     title: "التحليل حسب الحصة", lot: "الحصة", pending: "في انتظار التحقق", match: "المطابقة",
+    outside: "خارج القطاع", go: "يمكن التحضير", study: "قيد الدراسة", nogo: "غير مناسب",
+    verify: "في انتظار التحقق", quantities: "الكميات", checklist: "الوثائق المطلوبة",
     estimate_mad: "التقدير المالي", guarantee_mad: "الضمان المؤقت", execution: "مدة التنفيذ",
     above: "فوق الميزانية المستهدفة", below: "أقل من الميزانية المستهدفة",
     capacity_unknown: "القدرة على تقديم الضمان غير مؤكدة", caution_above: "الضمان يتجاوز السقف المصرح به",
@@ -32,7 +36,13 @@ export default function OpportunityLots({ lots, lang = "fr" }: { lots: Opportuni
       <h2 className="font-display text-lg font-bold">{t.title}</h2>
       {lots.length === 0 && <p className="text-sm text-muted">{t.pending}</p>}
       <div className="grid gap-3 md:grid-cols-2">
-        {lots.map((lot) => {
+        {[...lots].sort((a, b) => Number(a.sector_status === "outside_sector") - Number(b.sector_status === "outside_sector")).map((lot) => {
+          if (lot.sector_status === "outside_sector") {
+            return <div key={lot.number} className="rounded-xl border border-line bg-paper p-4 text-sm text-muted">
+              <span className="font-semibold">{t.lot} {lot.number} · {t.outside}</span>
+              {lot.title && <p className="mt-1">{lot.title}</p>}
+            </div>;
+          }
           const fields = [
             ["estimate_mad", lot.estimate_mad == null ? t.pending : money.format(lot.estimate_mad)],
             ["guarantee_mad", lot.guarantee_mad == null ? t.pending : lot.guarantee_mad === 0
@@ -50,9 +60,15 @@ export default function OpportunityLots({ lots, lang = "fr" }: { lots: Opportuni
                   <h3 className="mt-1 text-sm font-semibold text-ink">{lot.title || t.pending}</h3>
                 </div>
                 <p className="shrink-0 rounded-full bg-greenbg px-2 py-1 text-xs font-semibold text-greenbrand">
-                  {t.match} {lot.match_score == null ? "—" : lot.match_score + "/100"}
+                  {lot.match_score == null ? t.pending : t.match + " " + lot.match_score + "/100"}
                 </p>
               </div>
+              {lot.verdict && <p className="text-sm text-ink">
+                <strong>{t[lot.verdict]}</strong>{lot.decision_reason && <> · {lot.decision_reason}</>}
+              </p>}
+              {!!lot.evidence_gaps?.length && <p className="text-xs font-semibold text-amberbrand">
+                {t.verify} · {lot.evidence_gaps.map((field) => t[field]).join(" · ")}
+              </p>}
               <dl className="space-y-2 text-sm">
                 {fields.map(([key, value]) => {
                   const source = lot.sources?.[key]?.[0];

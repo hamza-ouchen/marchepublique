@@ -111,10 +111,13 @@ _LEGACY_CHECKLIST = {
     "confirmer la caution et la capacité financière dans l'avis et les documents officiels",
     "confirmer la caution provisoire auprès de la banque",
     "caution non confirmée dans le dossier officiel",
+    "la comparaison des qualifications avec le profil de l’entreprise reste à établir.",
 }
 
 
 def _display_justifications(row, company, lot=None, *, multi_lot=False):
+    if _objet(row.get("controles"), {}).get("_reason") and (lot or not multi_lot):
+        return _objet(row.get("justifications"), [])
     verified = []
     for item in _objet(row.get("justifications"), []) or []:
         if not isinstance(item, dict):
@@ -141,22 +144,13 @@ def _display_justifications(row, company, lot=None, *, multi_lot=False):
     }, *verified]
 
 
-def _conseil(row: dict[str, Any], opportunite: dict[str, Any]) -> str:
-    verdict = opportunite["verdict"]
-    score = opportunite["match_score"]
-    if verdict == "go":
-        return f"Dossier prometteur (score {score}/100). Les pièces et exigences publiées figurent dans le rapport."
-    if verdict == "nogo":
-        return (
-            f"Score {score}/100 et contrôles bloquants : mieux vaut ne pas engager de moyens "
-            "sur cette affaire, sauf modification officielle du dossier."
-        )
-    return f"Score {score}/100. Le rapport détaille les exigences publiées et les informations qui restent à établir."
+_VERDICT = {"GO": "go", "A_ETUDIER": "study", "NO_GO": "nogo"}
 
 
 def _opportunite(row: dict[str, Any], company: dict[str, Any] | None = None) -> dict[str, Any]:
     controles = _objet(row.get("controles"), {})
     composantes = _objet(row.get("composantes"), {})
+    decision_reason = controles.get("_reason")
     risques = [str(risk) for risk in (_objet(row.get("risques_a_verifier"), []) or [])
                if str(risk).casefold() not in _LEGACY_CHECKLIST
                and not str(risk).startswith(("Cautionnement provisoire", "Montant du cautionnement provisoire"))]
@@ -176,13 +170,13 @@ def _opportunite(row: dict[str, Any], company: dict[str, Any] | None = None) -> 
     if lots and scored_lots and lots is not scored_lots:
         by_number = {item["number"]: item for item in scored_lots}
         # A DCE update can invalidate the corresponding score until recalculation.
-        score_fields = ("match_score", "factors", "confidence", "budget_status", "guarantee_status")
+        score_fields = ("match_score", "factors", "confidence", "budget_status", "guarantee_status", "sector_status")
         lots = [{**item, **{field: by_number[item["number"]].get(field) for field in score_fields}} if all(
             by_number.get(item["number"], {}).get(field) == item.get(field)
             for field in ("title", "estimate_mad", "guarantee_mad", "execution")
         ) and item["number"] in by_number else item for item in lots]
     finance_changed = False
-    if company is not None:
+    if company is not None and "qualification_check" not in composantes:
         refreshed = []
         for lot in lots:
             finance = lot_financial_status(lot, company)
@@ -191,6 +185,17 @@ def _opportunite(row: dict[str, Any], company: dict[str, Any] | None = None) -> 
             )
             refreshed.append({**lot, **finance})
         lots = refreshed
+    decisions = controles.get("_lot_decisions") or {}
+    annotated = []
+    for item in lots:
+        if item.get("match_score") == 0 and not item.get("factors") and item.get("title"):
+            item = {**item, "match_score": None, "sector_status": "outside_sector"}
+        elif item.get("match_score") is not None and (decision := decisions.get(str(item["number"]))):
+            item = {**item, "verdict": _VERDICT[decision["verdict"]], "decision_reason": decision["reason"],
+                    "confidence": decision["confidence"],
+                    "evidence_gaps": item.get("factors", {}).get("confiance_detail", {}).get("missing", [])}
+        annotated.append(item)
+    lots = annotated
     best = next((item for item in lots if item.get("number") == composantes.get("best_lot")
                  and item.get("match_score") is not None), None)
     justifs = _display_justifications(row, company, best, multi_lot=multi_lot)
@@ -201,18 +206,23 @@ def _opportunite(row: dict[str, Any], company: dict[str, Any] | None = None) -> 
             risques = [r for r in risques if r != "budget estimatif non confirmé dans le dossier officiel"]
     single_status = None
     if not multi_lot and row.get("offer_type") != "bon_de_commande":
-        amount = _nombre(row.get("caution_mad")) or None
+        amount = 0 if composantes.get("guarantee_status") == "not_required" else _nombre(row.get("caution_mad"))
         limit = (company or {}).get("max_guarantee")
-        single_status = guarantee_financial_status(amount, limit)
-        if single_status == "above":
+        single_status = composantes.get("guarantee_status") or guarantee_financial_status(amount, limit)
+        if single_status == "above" and not decision_reason:
             risques.append(guarantee_summary(amount, limit))
     lot_analysis_pending = multi_lot and best is None
     if lot_analysis_pending:
         risques = []
         raisons = []
         citation = None
+    verdict = "study" if lot_analysis_pending else _VERDICT.get(row.get("verdict"), "study")
+    decision_reason = ("Analyse par lot en attente de recalcul." if lot_analysis_pending else decision_reason
+                       or "La décision détaillée sera disponible après le recalcul.")
     reference_officielle = row.get("reference_officielle") or reference
     title = display_title(row.get("objet") or reference_officielle)
+    if multi_lot:
+        title = re.split(r"\s*(?::\s*-?\s*|\s+-\s+)Lot n°\s*\d+", title, maxsplit=1, flags=re.I)[0].rstrip()
     opportunity_type = {
         "bon_de_commande": "bon_commande",
         "consultation": "consultation",
@@ -230,23 +240,20 @@ def _opportunite(row: dict[str, Any], company: dict[str, Any] | None = None) -> 
         "publication_time": str(row["heure_publication"])[:5] if row.get("heure_publication") else None,
         "publication_date": str(row["date_publication"]) if row.get("date_publication") else None,
         "amount": None if multi_lot else _nombre(row.get("montant_mad")),
-        "guarantee": None if multi_lot else _nombre(row.get("caution_mad")),
+        "guarantee": None if multi_lot else 0 if single_status == "not_required" else _nombre(row.get("caution_mad")),
         "guarantee_status": single_status,
-        "match_score": row["match_total"],
+        "budget_status": (best or composantes).get("budget_status"),
+        "match_score": best["match_score"] if best else row["match_total"],
         "multi_lot": multi_lot,
         "lots": lots,
         "best_lot": best["number"] if best else None,
         "finance_changed": finance_changed,
-        "verdict": "study" if multi_lot and not best else {"GO": "go", "A_ETUDIER": "study", "NO_GO": "nogo"}.get(
-            row.get("verdict") or "A_ETUDIER", "study"),
-        "risks": [str(x) for x in risques],
+        "verdict": verdict,
+        "decision_reason": decision_reason,
+        "risks": list(dict.fromkeys(risk for risk in risques if risk != decision_reason)),
         "reasons": [str(x) for x in raisons],
         "recommendations": [],
-        "advice": "Analyse par lot en attente de recalcul." if lot_analysis_pending else _conseil(row, {
-            "verdict": {"GO": "go", "A_ETUDIER": "study", "NO_GO": "nogo"}.get(
-                row.get("verdict") or "A_ETUDIER", "study"),
-            "match_score": row["match_total"],
-        }),
+        "advice": decision_reason,
         "breakdown": {
             "secteur": composantes.get("secteur", 0),
             "keywords": composantes.get("qualifications", 0),
@@ -256,7 +263,8 @@ def _opportunite(row: dict[str, Any], company: dict[str, Any] | None = None) -> 
             "caution": composantes.get("caution", 0),
             "delai": composantes.get("delai", 0),
         },
-        "confidence": controles.get("_confiance", "faible"),
+        "confidence": "faible" if lot_analysis_pending else controles.get("_confiance", "faible"),
+        "evidence_gaps": _objet(composantes.get("confiance_detail"), {}).get("missing", []),
         "source_preuve": controles.get("_source_preuve", "metadata_seul"),
         "citation": citation,
         "saved": bool(row.get("statut_dossier")),
@@ -275,7 +283,8 @@ def dashboard(company_id: str | None = None, date: str | None = None,
     date = date or _jour()
     entreprise = db_cps.query(
         "SELECT p.company_id, p.nom, p.secteur, p.region, p.email, p.canaux_optin, "
-        "       p.init_status, p.init_started_at, p.init_error, c.max_guarantee, c.budget_min, c.budget_max "
+        "       p.init_status, p.init_started_at, p.init_error, p.qualifications, "
+        "       c.qualification, c.certifications, c.max_guarantee, c.budget_min, c.budget_max "
         "FROM company_matching_profiles p LEFT JOIN companies c ON c.company_id = p.company_id "
         "WHERE p.company_id = %s", (company_id,)
     )
@@ -297,7 +306,7 @@ def dashboard(company_id: str | None = None, date: str | None = None,
         JOIN tenders t ON t.reference = s.reference
         LEFT JOIN favoris f
           ON f.company_id = s.company_id AND f.reference = s.reference
-        WHERE s.company_id = %s AND s.calcule_le::date = %s
+        WHERE s.company_id = %s AND (s.calcule_le AT TIME ZONE 'Africa/Casablanca')::date = %s
           AND t.statut = 'ouvert'
           AND t.date_remise >= (now() AT TIME ZONE 'Africa/Casablanca')::date
           AND (t.heure_remise IS NULL OR t.date_remise + t.heure_remise > now() AT TIME ZONE 'Africa/Casablanca')
@@ -316,7 +325,7 @@ def dashboard(company_id: str | None = None, date: str | None = None,
                   OR EXISTS (SELECT 1 FROM cps_sections s WHERE s.document_id = d.id)
                 )
           )
-        ORDER BY s.match_total DESC
+        ORDER BY CASE v.verdict WHEN 'GO' THEN 0 WHEN 'NO_GO' THEN 2 ELSE 1 END, s.match_total DESC
         """,
         (company_id, date),
     )
@@ -347,13 +356,19 @@ def dashboard(company_id: str | None = None, date: str | None = None,
         "init_status": entreprise[0].get("init_status") or "ready",
         "init_started_at": str(entreprise[0].get("init_started_at") or "") or None,
     }
+    profile = entreprise[0]
     return {
         "date": date,
         "company": entreprise[0],
         "profile": {
-            "name": entreprise[0].get("nom"),
-            "sector": entreprise[0].get("secteur"),
-            "region": entreprise[0].get("region"),
+            "name": profile.get("nom"),
+            "sector": profile.get("secteur"),
+            "region": profile.get("region"),
+            "missing": {
+                "qualifications": not any(profile.get(field) for field in ("qualifications", "qualification", "certifications")),
+                "budget": profile.get("budget_max") is None,
+                "guarantee": profile.get("max_guarantee") is None,
+            },
         },
         "init_status": stats["init_status"],
         "init_error": entreprise[0].get("init_error"),

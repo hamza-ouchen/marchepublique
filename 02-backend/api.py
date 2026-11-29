@@ -10,6 +10,7 @@ import binascii
 import hashlib
 import hmac
 import json
+import logging
 import os
 import sys
 import time
@@ -17,6 +18,7 @@ import uuid
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -31,9 +33,9 @@ from app.tools import emailer, seed_data, whatsapp
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "04-langgraph" / "inspecteur"))
 
+from immediate_pipeline import calculer_maintenant, recalculer_decisions
 from dashboard_api import routeur as dashboard_router
 from daily_jobs import enqueue, list_companies as list_daily_companies, mark_init
-from immediate_pipeline import calculer_maintenant
 
 app = FastAPI(title="Soukna Workflow API", version="1.1.0")
 
@@ -707,7 +709,16 @@ def patch_profile(patch: ProfilePatch,
     ext.update({key: getattr(patch, key) for key in db.PROFILE_NULLABLE_FIELDS & patch.model_fields_set})
     if ext:
         db.update_company_profile_ext(company_id, ext)
-    return _public_company(db.get_company(company_id) or company)
+    saved = db.get_company(company_id) or company
+    matching_fields = {"sectors", "regions", "budget_min", "budget_max", "max_guarantee",
+                       "qualification", "certifications"}
+    if saved.get("matching_enabled") and matching_fields.intersection(patch.model_fields_set):
+        try:
+            recalculer_decisions(saved["company_id"], datetime.now(ZoneInfo("Africa/Casablanca")).date().isoformat())
+        except Exception as exc:
+            logging.getLogger(__name__).exception("Profile matching refresh failed for %s", company_id)
+            raise HTTPException(503, "Profil enregistré. Le recalcul des décisions a échoué. Réessayez d’enregistrer.") from exc
+    return _public_company(saved)
 
 
 @app.get("/opportunities")

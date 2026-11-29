@@ -40,6 +40,10 @@ export type OpportunityLot = {
   guarantee_mad?: number | null;
   execution?: { days: number | null; label: string; starts_from?: string | null } | null;
   match_score?: number | null;
+  sector_status?: "relevant" | "outside_sector" | "unknown";
+  verdict?: Verdict;
+  decision_reason?: string;
+  evidence_gaps?: Array<"quantities" | "checklist">;
   confidence?: string | null;
   factors?: Record<string, number | string | object>;
   budget_status?: string;
@@ -66,6 +70,9 @@ export type Opportunity = {
   multi_lot?: boolean;
   lots?: OpportunityLot[];
   best_lot?: number | null;
+  budget_status?: string | null;
+  decision_reason?: string;
+  evidence_gaps?: OpportunityLot["evidence_gaps"];
   verdict: Verdict;
   risks: string[];
   reasons: string[];
@@ -149,7 +156,7 @@ export type DashboardResponse = {
     email: string;
     canaux_optin?: Record<string, boolean>;
   };
-  profile: { name: string; sector: string; region: string };
+  profile: { name: string; sector: string; region: string; missing?: Record<"qualifications" | "budget" | "guarantee", boolean> };
   stats: {
     total: number;
     go: number;

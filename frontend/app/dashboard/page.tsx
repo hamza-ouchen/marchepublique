@@ -36,6 +36,8 @@ type Opp = {
   multi_lot?: Opportunity["multi_lot"];
   lots?: Opportunity["lots"];
   best_lot?: Opportunity["best_lot"];
+  budget_status?: Opportunity["budget_status"];
+  decision_reason?: Opportunity["decision_reason"];
   verdict: Verdict;
   risks: string[];
   reasons: string[];
@@ -557,6 +559,8 @@ export default function DashboardPage() {
   const [initStatus, setInitStatus] = useState<"ready" | "running" | "error">("ready");
   const [apiError, setApiError] = useState("");
   const [companyName, setCompanyName] = useState("Sou9na");
+  const [profileNeedsDecisionInputs, setProfileNeedsDecisionInputs] = useState(false);
+  const [quickProfileOpen, setQuickProfileOpen] = useState(false);
   const [companyInitials, setCompanyInitials] = useState("S");
   const [digestInfo, setDigestInfo] = useState<{
     date: string;
@@ -599,6 +603,7 @@ export default function DashboardPage() {
           prochain = setTimeout(charger, 4000);
         }
         setOpps(data.opportunities.map(toOpp));
+        setProfileNeedsDecisionInputs(Object.values(data.profile.missing ?? {}).some(Boolean));
         const nom = data.company?.nom || "Sou9na";
         setCompanyName(nom);
         setCompanyInitials(
@@ -656,7 +661,7 @@ export default function DashboardPage() {
   const [kw, setKw] = useState("");
   const [sector, setSector] = useState("all");
   const [city, setCity] = useState("all");
-  const [verdict, setVerdict] = useState("all");
+  const [verdict, setVerdict] = useState("recommended");
   const [otype, setOtype] = useState("all");
   const [sort, setSort] = useState("score");
 
@@ -681,7 +686,7 @@ export default function DashboardPage() {
   const [fKeywords, setFKeywords] = useState("");
 
   useEffect(() => {
-    if (tab !== "profile") return;
+    if (tab !== "profile" && !(tab === "feed" && quickProfileOpen)) return;
     let current = true;
     setProfileBusy(true);
     setProfileError("");
@@ -705,7 +710,7 @@ export default function DashboardPage() {
       if (current) setProfileBusy(false);
     });
     return () => { current = false; };
-  }, [tab]);
+  }, [tab, quickProfileOpen]);
 
   // alertes (démo)
   const [waEnabled, setWaEnabled] = useState(true);
@@ -720,7 +725,7 @@ export default function DashboardPage() {
     toastTimer.current = setTimeout(() => setToast(""), 3200);
   }
 
-  async function saveProfile() {
+  async function saveProfile(quick = false) {
     if (!profile || profileBusy) return;
     const list = (value: string) => value.split(",").map((item) => item.trim()).filter(Boolean);
     const number = (value: string) => value === "" ? null : Number(value);
@@ -734,15 +739,20 @@ export default function DashboardPage() {
     setProfileBusy(true);
     try {
       const saved = await api.updateProfile({
-        name: fName.trim(), sectors: Array.from(new Set([fSector, ...(profile.sectors ?? []).slice(1)].filter(Boolean))),
-        size: fSize, regions: list(fRegions), keywords: list(fKeywords),
+        ...(!quick && {
+          name: fName.trim(), sectors: Array.from(new Set([fSector, ...(profile.sectors ?? []).slice(1)].filter(Boolean))),
+          size: fSize, regions: list(fRegions), keywords: list(fKeywords), experience_years: number(fExp),
+        }),
         max_guarantee: number(fGuarantee), budget_min: budgetMin, budget_max: budgetMax,
-        certifications: list(fCerts), qualification: fQualif.trim() || null, experience_years: number(fExp),
+        certifications: list(fCerts), qualification: fQualif.trim() || null,
       });
       setProfile(saved);
       setCompanyName(saved.name);
+      const refreshed = await api.dashboard();
+      setOpps(refreshed.opportunities.map(toOpp));
+      setProfileNeedsDecisionInputs(Object.values(refreshed.profile.missing ?? {}).some(Boolean));
+      setDigestInfo({ date: refreshed.date, lines: refreshed.digest?.top_matchs || [], stats: refreshed.stats });
       showToast(t("profileSavedToast"));
-      void api.dashboard().then((data) => setOpps(data.opportunities.map(toOpp))).catch(() => {});
     } catch (err) {
       setProfileError(err instanceof Error ? err.message : "Erreur");
     } finally {
@@ -806,15 +816,14 @@ export default function DashboardPage() {
         o.source_ref.toLowerCase().includes(needle);
       const matchSector = sector === "all" || o.sector === sector;
       const matchCity = city === "all" || o.city === city;
-      const matchVerdict = verdict === "all" || o.verdict === verdict;
+      const matchVerdict = verdict === "all" || (verdict === "recommended" ? o.verdict !== "nogo" : o.verdict === verdict);
       const matchType = otype === "all" || o.opportunity_type === otype;
       return matchKw && matchSector && matchCity && matchVerdict && matchType;
     });
-    out.sort((a, b) =>
-      sort === "deadline"
-        ? (a.deadline || "9999").localeCompare(b.deadline || "9999")
-        : b.match_score - a.match_score,
-    );
+    const rank = { go: 0, study: 1, nogo: 2 };
+    out.sort((a, b) => rank[a.verdict] - rank[b.verdict] || (
+      sort === "deadline" ? (a.deadline || "9999").localeCompare(b.deadline || "9999") : b.match_score - a.match_score
+    ));
     return out;
   }, [opps, kw, sector, city, verdict, otype, sort, lang]);
 
@@ -881,7 +890,7 @@ export default function DashboardPage() {
     setKw("");
     setSector("all");
     setCity("all");
-    setVerdict("all");
+    setVerdict("recommended");
     setOtype("all");
     setSort("score");
   }
@@ -1100,7 +1109,7 @@ export default function DashboardPage() {
                 </span>
               </div>
               <span className="text-[9px] font-bold text-muted uppercase mt-0.5">
-                {t("match")}{o.best_lot ? (lang === "ar" ? " · الحصة " : " · lot ") + o.best_lot : ""}
+                {o.best_lot ? (lang === "ar" ? "أفضل حصة · " : "Meilleur lot · Lot ") + o.best_lot : t("match")}
               </span>
             </div>
           </div>
@@ -1122,7 +1131,8 @@ export default function DashboardPage() {
             <div><span className="block text-muted">{t("keyBudget")}</span>{fmtMoney(o.amount, lang)}</div>
             <div><span className="block text-muted">{t("keyGuarantee")}</span>{fmtMoney(o.guarantee, lang)}</div>
           </div>}
-          {o.reasons[0] && <p className="text-xs text-ink mb-3">{o.reasons[0]}</p>}
+          {o.budget_status === "above" && <p className="mb-2 text-xs font-semibold text-amberbrand">{lang === "ar" ? "فوق الميزانية" : "Hors budget"}</p>}
+          {(o.decision_reason || o.reasons[0]) && <p className="text-xs text-ink mb-3">{o.decision_reason || o.reasons[0]}</p>}
           {o.confidence && (
             <p className="text-[11px] text-muted mb-3">
               {lang === "fr" ? "Confiance de l’analyse" : "مستوى الثقة في التحليل"}{" · "}
@@ -1179,6 +1189,34 @@ export default function DashboardPage() {
   // ---------------------------------------------------------- feed
   const feedEl = (
     <section className="space-y-4">
+      {profileNeedsDecisionInputs && <section className="rounded-lg border border-amberbrand/30 bg-amberbg/30 p-4 text-ink">
+        <button type="button" aria-expanded={quickProfileOpen} onClick={() => setQuickProfileOpen(!quickProfileOpen)}
+          className="text-sm font-bold text-greenbrand">
+          {lang === "ar" ? "أكمل بيانات الملف لتحسين التوصيات" : "Compléter le profil pour affiner les décisions"}
+        </button>
+        {quickProfileOpen && <form className="mt-3 space-y-3" onSubmit={(e) => { e.preventDefault(); void saveProfile(true); }}>
+          {profileError && <p role="alert" className="text-sm text-red-700">{profileError}</p>}
+          <fieldset disabled={!profile || profileBusy} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <label className="text-xs font-semibold">{t("qualifLabel")}
+              <input className="mt-1 w-full rounded border border-line p-2" value={fQualif} onChange={(e) => setFQualif(e.target.value)} />
+            </label>
+            <label className="text-xs font-semibold">{t("certsLabel")}
+              <input className="mt-1 w-full rounded border border-line p-2" value={fCerts} onChange={(e) => setFCerts(e.target.value)} />
+            </label>
+            <label className="text-xs font-semibold">{t("profileGuaranteeLabel")}
+              <input className="mt-1 w-full rounded border border-line p-2" type="number" min={0} max={2147483647}
+                value={fGuarantee} onChange={(e) => setFGuarantee(e.target.value)} />
+            </label>
+            <label className="text-xs font-semibold">{t("budgetMax")}
+              <input className="mt-1 w-full rounded border border-line p-2" type="number" min={0}
+                value={fBudgetMax} onChange={(e) => setFBudgetMax(e.target.value)} />
+            </label>
+          </fieldset>
+          <button type="submit" disabled={!profile || profileBusy} className="rounded bg-greenbrand px-4 py-2 text-xs font-bold text-white">
+            {profileBusy ? "…" : t("saveProfileBtn")}
+          </button>
+        </form>}
+      </section>}
       <div className="bg-white border border-line rounded-lg p-4 shadow-sm space-y-3">
         <div className="flex flex-col md:flex-row items-center justify-between gap-3">
           <div className="w-full md:w-1/3">
@@ -1220,6 +1258,7 @@ export default function DashboardPage() {
               onChange={(e) => setVerdict(e.target.value)}
               className="flex-1 min-w-[120px] bg-paper/50 border border-line rounded-md px-2.5 py-2 text-ink focus:bg-white focus:border-greenbrand"
             >
+              <option value="recommended">{lang === "ar" ? "الفرص المناسبة أو قيد الدراسة" : "GO et À étudier"}</option>
               <option value="all">{t("allVerdicts")}</option>
               <option value="go">{t("verdictGo")}</option>
               <option value="study">{t("verdictStudy")}</option>
@@ -1456,7 +1495,7 @@ export default function DashboardPage() {
             <span className="text-[11px] text-muted">{t("profileNote")}</span>
             <button type="submit" disabled={!profile || profileBusy}
               className="bg-greenbrand hover:bg-[#18553f] text-white px-5 py-2 rounded text-xs font-bold transition-all shadow-sm">
-              {t("saveProfileBtn")}
+              {profileBusy && profile ? (lang === "ar" ? "جارٍ إعادة حساب النتائج…" : "Recalcul des décisions…") : t("saveProfileBtn")}
             </button>
           </div>
         </form>
@@ -1579,7 +1618,7 @@ export default function DashboardPage() {
                         {activeOpp.multi_lot && !activeOpp.best_lot ? "—" : activeOpp.match_score}
                       </span>
                       <span className="text-[8px] font-bold text-muted uppercase mt-0.5">
-                        {t("matchLabel")}
+                        {activeOpp.best_lot ? (lang === "ar" ? "أفضل حصة · " : "Meilleur lot · Lot ") + activeOpp.best_lot : t("matchLabel")}
                       </span>
                     </div>
                   </div>
@@ -1588,7 +1627,7 @@ export default function DashboardPage() {
                       {pill.label}
                     </span>
                     <p className="text-xs text-muted leading-snug">
-                      {activeOpp.reasons.map((r) => t(r)).join(" ") || "—"}
+                      {activeOpp.decision_reason || activeOpp.reasons.map((r) => t(r)).join(" ") || "—"}
                     </p>
                   </div>
                 </div>
@@ -1677,7 +1716,7 @@ export default function DashboardPage() {
                   </div>
                 )}
 
-                {activeOpp.advice && (
+                {activeOpp.advice && activeOpp.advice !== activeOpp.decision_reason && (
                   <div className="p-3 bg-greenbg/60 border border-greenbrand/20 rounded text-xs text-ink">
                     <span className="font-bold text-greenbrand block mb-1">{t("adviceHeader")}</span>
                     <p className="leading-snug">{t(activeOpp.advice)}</p>
