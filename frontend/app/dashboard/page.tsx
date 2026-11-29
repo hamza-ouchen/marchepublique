@@ -7,6 +7,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import ChatPanel from "@/components/chat-panel";
+import OpportunityLots from "@/components/opportunity-lots";
 import { api } from "@/lib/api";
 import type { Opportunity } from "@/lib/types";
 import { clearAuth, getAuth } from "../lib";
@@ -32,6 +33,9 @@ type Opp = {
   amount: number | null;
   guarantee: number | null;
   match_score: number;
+  multi_lot?: Opportunity["multi_lot"];
+  lots?: Opportunity["lots"];
+  best_lot?: Opportunity["best_lot"];
   verdict: Verdict;
   risks: string[];
   reasons: string[];
@@ -1032,10 +1036,12 @@ export default function DashboardPage() {
                   />
                 </svg>
                 <span className="absolute font-display font-bold text-sm text-ink">
-                  {o.match_score}
+                  {o.multi_lot && !o.best_lot ? "—" : o.match_score}
                 </span>
               </div>
-              <span className="text-[9px] font-bold text-muted uppercase mt-0.5">{t("match")}</span>
+              <span className="text-[9px] font-bold text-muted uppercase mt-0.5">
+                {t("match")}{o.best_lot ? (lang === "ar" ? " · الحصة " : " · lot ") + o.best_lot : ""}
+              </span>
             </div>
           </div>
 
@@ -1050,10 +1056,12 @@ export default function DashboardPage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2 text-[11px] mb-3">
+          {o.multi_lot ? <p className="mb-3 text-xs font-semibold text-greenbrand">
+            {lang === "ar" ? "المبلغ والضمان ومدة التنفيذ حسب الحصة" : "Montant, caution et délai par lot"}
+          </p> : <div className="grid grid-cols-2 gap-2 text-[11px] mb-3">
             <div><span className="block text-muted">{t("keyBudget")}</span>{fmtMoney(o.amount, lang)}</div>
             <div><span className="block text-muted">{t("keyGuarantee")}</span>{fmtMoney(o.guarantee, lang)}</div>
-          </div>
+          </div>}
           {o.reasons[0] && <p className="text-xs text-ink mb-3">{o.reasons[0]}</p>}
           {o.confidence && (
             <p className="text-[11px] text-muted mb-3">
@@ -1220,7 +1228,7 @@ export default function DashboardPage() {
       <div key={o.id} className="bg-white border border-line rounded p-3 shadow-sm space-y-2 text-xs">
         <div className="flex items-start justify-between gap-2">
           <h4 className="font-bold text-ink leading-tight">{o.title[lang]}</h4>
-          <span className="font-display font-bold text-greenbrand text-xs">{o.match_score}%</span>
+          <span className="font-display font-bold text-greenbrand text-xs">{o.multi_lot && !o.best_lot ? "—" : `${o.match_score}%`}</span>
         </div>
         <div className="text-[11px] text-muted">
           {o.city} · {fmtDate(o.deadline, lang)}
@@ -1505,7 +1513,7 @@ export default function DashboardPage() {
                     </svg>
                     <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
                       <span className="font-display font-bold text-xl text-ink leading-none">
-                        {activeOpp.match_score}
+                        {activeOpp.multi_lot && !activeOpp.best_lot ? "—" : activeOpp.match_score}
                       </span>
                       <span className="text-[8px] font-bold text-muted uppercase mt-0.5">
                         {t("matchLabel")}
@@ -1522,7 +1530,8 @@ export default function DashboardPage() {
                   </div>
                 </div>
 
-                <div className="space-y-3">
+                {activeOpp.multi_lot && <OpportunityLots lots={activeOpp.lots ?? []} lang={lang} />}
+                {!activeOpp.multi_lot && <div className="space-y-3">
                   <h3 className="text-xs font-bold text-ink uppercase tracking-wider border-b border-line pb-1">
                     {t("breakdownHeader")}
                   </h3>
@@ -1543,7 +1552,7 @@ export default function DashboardPage() {
                       );
                     })}
                   </div>
-                </div>
+                </div>}
 
                 {activeOpp.citation?.reference && (
                   <p className="text-xs text-muted">
@@ -1558,8 +1567,8 @@ export default function DashboardPage() {
                     ...(activeOpp.publication_date ? [[lang === "fr" ? "Publication" : "النشر",
                       [fmtDate(activeOpp.publication_date, lang), activeOpp.publication_time].filter(Boolean).join(" · ")]] : []),
                     [t("keyCity"), activeOpp.city],
-                    [t("keyBudget"), fmtMoney(activeOpp.amount, lang)],
-                    [t("keyGuarantee"), fmtMoney(activeOpp.guarantee, lang)],
+                    ...(activeOpp.multi_lot ? [] : [[t("keyBudget"), fmtMoney(activeOpp.amount, lang)],
+                      [t("keyGuarantee"), fmtMoney(activeOpp.guarantee, lang)]]),
                   ].map(([label, value], i) => (
                     <div key={i} className="bg-paper p-2.5 rounded border border-line">
                       <span className="text-[10px] text-muted block">{label}</span>

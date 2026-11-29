@@ -109,6 +109,7 @@ def composer(date_cible: str, company: str | None = None) -> dict[str, Any]:
             citation = justifications[0] if justifications and isinstance(justifications[0], dict) else {}
             ligne = {
                 "reference": r["reference"],
+                "lot_number": _json_value(r.get("composantes"), {}).get("best_lot"),
                 "objet": r.get("objet") or "",
                 "organisme": r.get("organisme") or "",
                 "match": r["match_total"],

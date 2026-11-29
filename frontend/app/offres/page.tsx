@@ -8,6 +8,7 @@ import Link from "next/link";
 import { api } from "@/lib/api";
 import { getAuth } from "@/app/lib";
 import BrandLoader from "@/app/brand-loader";
+import OpportunityLots from "@/components/opportunity-lots";
 import type { OpportunityDetail } from "@/lib/types";
 
 function fmtDate(value: string | undefined): string {
@@ -120,8 +121,8 @@ export default function OfferDetailPage() {
             </div>
             <div className="flex items-center gap-3">
               <div className="text-center">
-                <span className="block font-display text-3xl font-bold text-greenbrand">{o.match_score}</span>
-                <span className="text-[9px] uppercase font-bold text-muted">Match /100</span>
+                <span className="block font-display text-3xl font-bold text-greenbrand">{o.multi_lot && !o.best_lot ? "—" : o.match_score}</span>
+                <span className="text-[9px] uppercase font-bold text-muted">{o.best_lot ? "Match lot " + o.best_lot : "Match /100"}</span>
               </div>
               <div className="flex flex-col items-start gap-1.5">
                 <span className={`px-3 py-1 rounded font-bold text-xs ${verdictCls}`}>{verdictLabel}</span>
@@ -134,8 +135,7 @@ export default function OfferDetailPage() {
             {[
               ["Échéance", [fmtDate(o.deadline), o.deadline_time].filter(Boolean).join(" · ")],
               ["Localisation", o.city],
-              ["Montant", fmtMoney(o.amount)],
-              ["Caution", fmtMoney(o.guarantee)],
+              ...(o.multi_lot ? [] : [["Montant", fmtMoney(o.amount)], ["Caution", fmtMoney(o.guarantee)]]),
             ].map(([label, value]) => (
               <div key={label} className="bg-paper border border-line rounded p-3">
                 <span className="block text-[10px] text-muted uppercase font-bold">{label}</span>
@@ -145,6 +145,8 @@ export default function OfferDetailPage() {
           </div>
           {a.score_note && <p className="mt-3 text-xs leading-relaxed text-muted">{a.score_note}</p>}
         </section>
+
+        {o.multi_lot && <OpportunityLots lots={o.lots ?? []} />}
 
         <section className="rounded-2xl border border-line bg-white p-6 shadow-sm">
           <div className="mb-5 flex flex-wrap items-center justify-between gap-3">

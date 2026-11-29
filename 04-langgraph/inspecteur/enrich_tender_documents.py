@@ -29,6 +29,7 @@ import collect_documents
 import cps_extract
 import cps_ingest
 import db_cps
+from inspecteur.tender_lots import extract_lots
 from scrape_portal import portal_identity
 from storage import download_bytes, make_uploader, upload_bytes
 
@@ -152,23 +153,44 @@ def refresh_tender(reference):
         (reference,),
     )
     fields = _document_fields(reference, rows)
-    return db_cps.execute(_APPLY_FIELDS, fields) if fields else 0
+    written = db_cps.execute(_APPLY_FIELDS, fields) if fields else 0
+    tender = db_cps.query("SELECT reference, objet, lots FROM tenders WHERE reference=%s", (reference,))
+    if tender and (update := _lot_update(tender[0], rows)):
+        db_cps.execute(_APPLY_LOTS, update)
+    return written
+
+
+_APPLY_LOTS = (
+    "UPDATE tenders SET lot_details=%s::jsonb WHERE reference=%s "
+    "AND lot_details IS DISTINCT FROM %s::jsonb"
+)
+
+
+def _lot_update(tender, documents):
+    if lots := extract_lots(tender, documents):
+        payload = json.dumps(lots, ensure_ascii=False)
+        return payload, tender["reference"], payload
+    return None
 
 
 def refresh_open_tenders(workers, date_cible=None):
     rows = db_cps.query(
         """
-        SELECT DISTINCT t.reference
+        SELECT DISTINCT t.reference, t.objet, t.lots
         FROM tenders t JOIN tender_documents d USING(reference)
         WHERE t.statut='ouvert' AND d.statut IN ('extracted','ready')
           AND (%s::date IS NULL OR t.date_collecte=%s::date)
           AND (t.montant_mad IS NULL OR t.caution_mad IS NULL OR t.delai_jours IS NULL
                OR t.date_remise IS NULL OR t.date_publication IS NULL
                OR t.heure_remise IS NULL OR t.heure_publication IS NULL
-               OR cardinality(t.lots)=0 OR cardinality(t.qualifications_exigees)=0)
+               OR cardinality(t.lots)=0 OR cardinality(t.qualifications_exigees)=0
+               OR cardinality(t.lots)>1 OR t.lot_details <> '[]'::jsonb
+               OR t.objet ~* '\\men\\s+([2-9]|[1-9][0-9]+|deux|trois|quatre|cinq|six|sept|huit|neuf|dix)\\s+lots\\M'
+               OR left(d.extracted_text, 6500) ~* 'lot\\s*(n[°o.]?\\s*)?2\\s*[:–-]')
         """, (date_cible, date_cible),
     )
-    references = [row["reference"] for row in rows]
+    tenders = {row["reference"]: row for row in rows}
+    references = list(tenders)
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for offset in range(0, len(references), 40):
             batch = references[offset:offset + 40]
@@ -182,10 +204,16 @@ def refresh_open_tenders(workers, date_cible=None):
             updates = [fields for fields in pool.map(
                 lambda ref: _document_fields(ref, documents[ref]), batch
             ) if fields]
-            if updates:
+            lot_updates = [update for update in pool.map(
+                lambda ref: _lot_update(tenders[ref], documents[ref]), batch
+            ) if update]
+            if updates or lot_updates:
                 with closing(db_cps.connect()) as conn:
                     with conn.transaction(), conn.cursor() as cursor:
-                        cursor.executemany(_APPLY_FIELDS, updates)
+                        if updates:
+                            cursor.executemany(_APPLY_FIELDS, updates)
+                        if lot_updates:
+                            cursor.executemany(_APPLY_LOTS, lot_updates)
     return len(references)
 
 

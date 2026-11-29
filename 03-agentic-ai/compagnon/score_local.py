@@ -25,6 +25,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "02-backend"))
+sys.path.insert(0, str(ROOT / "04-langgraph"))
+from inspecteur.tender_lots import extract_lots, is_multi_lot  # noqa: E402
 _env = ROOT / "02-backend" / ".env"
 for _l in _env.read_text(encoding="utf-8").splitlines():
     _l = _l.strip()
@@ -108,7 +110,9 @@ def load_company(cur, company_id: str) -> dict | None:
     statuts = [s.strip() for s in
                os.getenv("SOU9NA_COMPANY_STATUSES", "actif,essai").split(",")
                if s.strip()] or ["actif"]
-    cur.execute('SELECT * FROM company_matching_profiles WHERE company_id = %s AND statut = ANY(%s)',
+    cur.execute("""SELECT p.*, c.max_guarantee, c.budget_min, c.budget_max
+                   FROM company_matching_profiles p JOIN companies c USING (company_id)
+                   WHERE p.company_id = %s AND p.statut = ANY(%s)""",
                 (company_id, statuts))
     cols = [d[0] for d in cur.description]
     row = cur.fetchone()
@@ -150,7 +154,22 @@ def load_tenders(cur, collect_date: str, all_open: bool = False) -> list[dict]:
         params += (collect_date,)
     cur.execute(sql, params)
     cols = [d[0] for d in cur.description]
-    return [dict(zip(cols, r)) for r in cur.fetchall()]
+    rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+    pending = {row["reference"]: row for row in rows if not row.get("lot_details") and is_multi_lot(row)}
+    keys = list(pending)
+    for start in range(0, len(keys), 35):
+        refs = keys[start:start + 35]
+        documents = {ref: [] for ref in refs}
+        cur.execute("""
+            SELECT reference, id, filename, extracted_text FROM tender_documents
+            WHERE reference = ANY(%s) AND statut IN ('extracted', 'ready')
+              AND extracted_text IS NOT NULL ORDER BY id
+        """, (refs,))
+        for reference, document_id, filename, text in cur.fetchall():
+            documents[reference].append({"id": document_id, "filename": filename, "extracted_text": text})
+        for reference in refs:
+            pending[reference]["lot_details"] = extract_lots(pending[reference], documents[reference])
+    return rows
 
 
 def as_list(v) -> list:
@@ -184,6 +203,10 @@ def _confidence(tender: dict) -> tuple[str, dict]:
     """
     extraction = as_dict(tender.get("extraction"))
     signaux = as_list(extraction.get("signals"))
+    if tender.get("_lot_scope"):
+        if all(tender.get(field) is not None for field in ("montant_mad", "caution_mad", "delai_jours")):
+            return "eleve", {"reason": "conditions_du_lot_documentees", "signals": signaux}
+        return ("moyen" if signaux else "faible"), {"reason": "conditions_du_lot_partielles", "signals": signaux}
     caution = extraction.get("caution_mad") or None
     budget = extraction.get("budget_mad") or tender.get("montant_mad") or None
     erreur = extraction.get("error") or tender.get("enrich_error") or None
@@ -195,15 +218,67 @@ def _confidence(tender: dict) -> tuple[str, dict]:
     return "faible", {"reason": "donnees_manquantes", "signals": sorted(map(str, signaux))}
 
 
-VERSION = "2.3.0-local"
+VERSION = "2.4.0-local"
+
+
+def score_lots(tender: dict, company: dict) -> list[dict]:
+    assessments = []
+    for lot in as_list(tender.get("lot_details")):
+        if not isinstance(lot, dict):
+            continue
+        amount = lot.get("estimate_mad")
+        guarantee = lot.get("guarantee_mad")
+        duration = (lot.get("execution") or {}).get("days")
+        scope = lot.get("title")
+        signals = [key for key, value in (("budget", amount), ("caution", guarantee), ("delai", duration))
+                   if value is not None]
+        assessed = _score_single({
+            **tender, "_lot_scope": True, "objet": scope, "secteur": "",
+            "montant_mad": amount, "caution_mad": guarantee, "delai_jours": duration,
+            "qualifications_exigees": [], "extraction": {"signals": signals},
+        }, company) if scope else None
+        cap = company.get("budget_max") or company.get("capacite_mad")
+        minimum = company.get("budget_min")
+        guarantee_cap = company.get("max_guarantee")
+        assessments.append({
+            **lot,
+            "match_score": assessed["match_total"] if assessed else (0 if scope else None),
+            "factors": assessed["composantes"] if assessed else {},
+            "confidence": assessed["composantes"]["confiance"] if assessed else None,
+            "budget_status": "unknown" if amount is None or not (cap or minimum) else (
+                "above" if cap and amount > float(cap) else "below" if minimum and amount < float(minimum) else "within"
+            ),
+            "guarantee_status": "unknown" if guarantee is None else (
+                "not_required" if guarantee == 0 else "capacity_unknown" if guarantee_cap is None
+                else "within" if guarantee <= float(guarantee_cap) else "above"
+            ),
+        })
+    return assessments
 
 
 def score(tender: dict, company: dict) -> dict | None:
+    lots = score_lots(tender, company)
+    if len(lots) < 2:
+        return None if is_multi_lot(tender) else _score_single(tender, company)
+    candidates = [lot for lot in lots if lot["match_score"] and lot["factors"]]
+    if not candidates:
+        return None
+    best = max(candidates, key=lambda lot: lot["match_score"])
+    return {
+        "reference": tender["reference"], "company_id": company["company_id"],
+        "match_total": best["match_score"], "algo_version": VERSION,
+        "composantes": {**best["factors"], "lots": lots, "best_lot": best["number"]},
+        "points_perdus": [],
+    }
+
+
+def _score_single(tender: dict, company: dict) -> dict | None:
     if not same_domain(company.get("secteur"), tender.get("secteur"), tender.get("objet") or ""):
         return None
 
     try:
-        cap = float(company.get("capacite_mad") or 0)
+        cap = float((company.get("budget_max") if tender.get("_lot_scope") else None)
+                    or company.get("capacite_mad") or 0)
         mont = float(tender.get("montant_mad") or 0)
         caution_mad = float(tender.get("caution_mad") or 0)
         delai = int(tender.get("delai_jours") or 0)
@@ -215,9 +290,12 @@ def score(tender: dict, company: dict) -> dict | None:
     secteur = 25
     region = 15 if tender.get("region") == company.get("region") else 0
 
-    if mont <= 0:
+    budget_min = float(company.get("budget_min") or 0) if tender.get("_lot_scope") else 0
+    if mont <= 0 or (tender.get("_lot_scope") and not cap and not budget_min):
         capacite = 10          # montant non déclaré → neutre, pas 20
-    elif cap >= mont:
+    elif mont < budget_min:
+        capacite = 0
+    elif cap >= mont or (tender.get("_lot_scope") and not cap):
         capacite = 20
     elif cap >= mont * 0.8:
         capacite = 14
@@ -235,7 +313,13 @@ def score(tender: dict, company: dict) -> dict | None:
     else:
         delai_pts = 3          # non renseigné → neutre
 
-    if caution_mad <= 0 or cap <= 0:
+    if tender.get("_lot_scope"):
+        guarantee_limit = company.get("max_guarantee")
+        if tender.get("caution_mad") is None or (caution_mad > 0 and guarantee_limit is None):
+            caution_pts = 5
+        else:
+            caution_pts = 10 if caution_mad <= float(guarantee_limit or 0) else 0
+    elif caution_mad <= 0 or cap <= 0:
         caution_pts = 5        # non renseigné → neutre
     elif caution_mad <= 0.1 * cap:
         caution_pts = 10

@@ -20,6 +20,7 @@ from app.tools.storage import sign_download
 
 from canaux_locaux import trace  # noqa: E402
 from opportunity_actions import build_actions
+from inspecteur.tender_lots import is_multi_lot
 
 routeur = APIRouter(prefix="/api")
 _bearer = HTTPBearer(auto_error=False)
@@ -178,6 +179,25 @@ def _opportunite(row: dict[str, Any]) -> dict[str, Any]:
             ))
         ]
     reference = row["reference"]
+    documented_lots = _objet(row.get("lot_details"), [])
+    scored_lots = composantes.get("lots", [])
+    lots = documented_lots if len(documented_lots) > 1 else scored_lots
+    multi_lot = len(lots) > 1 or is_multi_lot({"objet": row.get("objet"), "lots": row.get("declared_lots")})
+    if lots and scored_lots and lots is not scored_lots:
+        by_number = {item["number"]: item for item in scored_lots}
+        # A DCE update can invalidate the corresponding score until recalculation.
+        score_fields = ("match_score", "factors", "confidence", "budget_status", "guarantee_status")
+        lots = [{**item, **{field: by_number[item["number"]].get(field) for field in score_fields}} if all(
+            by_number.get(item["number"], {}).get(field) == item.get(field)
+            for field in ("title", "estimate_mad", "guarantee_mad", "execution")
+        ) and item["number"] in by_number else item for item in lots]
+    best = next((item for item in lots if item.get("number") == composantes.get("best_lot")
+                 and item.get("match_score") is not None), None)
+    lot_analysis_pending = multi_lot and best is None
+    if lot_analysis_pending:
+        risques = []
+        raisons = []
+        citation = None
     reference_officielle = row.get("reference_officielle") or reference
     opportunity_type = {
         "bon_de_commande": "bon_commande",
@@ -195,15 +215,18 @@ def _opportunite(row: dict[str, Any]) -> dict[str, Any]:
         "deadline_time": str(row["heure_remise"])[:5] if row.get("heure_remise") else None,
         "publication_time": str(row["heure_publication"])[:5] if row.get("heure_publication") else None,
         "publication_date": str(row["date_publication"]) if row.get("date_publication") else None,
-        "amount": _nombre(row.get("montant_mad")),
-        "guarantee": _nombre(row.get("caution_mad")),
+        "amount": None if multi_lot else _nombre(row.get("montant_mad")),
+        "guarantee": None if multi_lot else _nombre(row.get("caution_mad")),
         "match_score": row["match_total"],
-        "verdict": {"GO": "go", "A_ETUDIER": "study", "NO_GO": "nogo"}.get(
+        "multi_lot": multi_lot,
+        "lots": lots,
+        "best_lot": best["number"] if best else None,
+        "verdict": "study" if multi_lot and not best else {"GO": "go", "A_ETUDIER": "study", "NO_GO": "nogo"}.get(
             row.get("verdict") or "A_ETUDIER", "study"),
         "risks": [str(x) for x in risques],
         "reasons": [str(x) for x in raisons],
-        "recommendations": _recommandations(row, controles, risques),
-        "advice": _conseil(row, {
+        "recommendations": [] if lot_analysis_pending else _recommandations(row, controles, risques),
+        "advice": "Analyse par lot en attente de recalcul." if lot_analysis_pending else _conseil(row, {
             "verdict": {"GO": "go", "A_ETUDIER": "study", "NO_GO": "nogo"}.get(
                 row.get("verdict") or "A_ETUDIER", "study"),
             "match_score": row["match_total"],
@@ -248,7 +271,7 @@ def dashboard(company_id: str | None = None, date: str | None = None,
                v.verdict, v.controles, v.justifications, v.risques_a_verifier,
                t.objet, t.organisme, t.secteur, t.region, t.montant_mad,
                t.caution_mad, t.date_remise, t.heure_remise, t.date_publication, t.heure_publication, t.source_url,
-               t.reference_officielle, t.offer_type,
+               t.reference_officielle, t.offer_type, t.lots AS declared_lots, t.lot_details,
                f.statut_dossier, f.note
         FROM scores s
         LEFT JOIN verdicts v
@@ -357,7 +380,7 @@ def _detail_opportunite(reference: str, scope: str | None) -> dict[str, Any]:
                t.objet, t.organisme, t.secteur, t.region, t.montant_mad,
                t.caution_mad, t.date_remise, t.heure_remise, t.date_publication,
                t.heure_publication, t.source_url, t.reference_officielle, t.offer_type,
-               t.extraction, f.statut_dossier, f.note
+               t.extraction, t.lots AS declared_lots, t.lot_details, f.statut_dossier, f.note
         FROM scores s
         LEFT JOIN verdicts v
           ON v.company_id = s.company_id AND v.reference = s.reference
@@ -394,9 +417,9 @@ def _detail_opportunite(reference: str, scope: str | None) -> dict[str, Any]:
     score_components = sum(value for value in factors if isinstance(value, (int, float)))
     score = opportunite["match_score"]
     score_note = None
-    if all(isinstance(value, (int, float)) for value in factors) and score_components > score:
+    if not opportunite["multi_lot"] and all(isinstance(value, (int, float)) for value in factors) and score_components > score:
         score_note = f"Les facteurs totalisent {score_components} points. Le score retenu après ajustement est {score}/100."
-    elif score_components < score:
+    elif not opportunite["multi_lot"] and score_components < score:
         score_note = "Le détail du calcul enregistré est incomplet. Le total doit être confirmé au prochain calcul."
     entreprise = db_cps.query(
         "SELECT nom FROM company_matching_profiles WHERE company_id = %s", (company_id,)
@@ -506,15 +529,41 @@ def _pdf_report(detail: dict[str, Any]) -> bytes:
     ecrire(o["title"]["fr"], 12, True, encre, 17)
     ecrire(f"{o['source_ref']}  |  {o['buyer']['fr']}", 9, False, gris)
     labels = {"go": "GO", "study": "À étudier", "nogo": "NO-GO"}
-    ecrire(f"Match {o['match_score']}/100  |  {labels[o['verdict']]}  |  Confiance {o['confidence']}",
-           11, True, vert if o["verdict"] == "go" else encre, 18)
+    if o.get("best_lot") is not None:
+        ecrire(f"Meilleur match : lot {o['best_lot']} · {o['match_score']}/100", 11, True, encre, 18)
+    elif not o.get("multi_lot"):
+        ecrire(f"Match {o['match_score']}/100  |  {labels[o['verdict']]}  |  Confiance {o['confidence']}",
+               11, True, vert if o["verdict"] == "go" else encre, 18)
     if a.get("score_note"):
         ecrire(a["score_note"], 9, False, gris, 13)
     deadline = " à ".join(filter(None, (o["deadline"], o.get("deadline_time"))))
     ecrire(f"Remise : {deadline or 'à confirmer'}", 10, True, encre, 16)
-    amounts = ("Budget", o["amount"]), ("Caution", o["guarantee"])
-    ecrire("  |  ".join(f"{label} : {amount:,.0f} MAD" if amount is not None
-                      else f"{label} : à confirmer" for label, amount in amounts), 9, False, gris)
+    if o.get("multi_lot"):
+        titre("Montants, délais et match par lot")
+        for lot in o.get("lots", []):
+            if y < 135:
+                pdf.showPage()
+                y = 800
+            ecrire(f"Lot {lot['number']} · {lot.get('title') or 'Périmètre à confirmer'}", 10, True, encre)
+            amounts = ("Estimation", lot.get("estimate_mad")), ("Caution provisoire", lot.get("guarantee_mad"))
+            ecrire("  |  ".join(f"{label} : {amount:,.2f} MAD" if amount is not None
+                              else f"{label} : à confirmer" for label, amount in amounts), 9, False, gris)
+            execution = lot.get("execution") or {}
+            match = lot.get("match_score")
+            ecrire(f"Exécution : {execution.get('label') or 'à confirmer'}"
+                   + (f" · {execution['starts_from']}" if execution.get("starts_from") else "")
+                   + (f"  |  Match : {match}/100" if match is not None else "  |  Match : à confirmer"), 9)
+            for field, sources in lot.get("sources", {}).items():
+                if sources:
+                    source = sources[0]
+                    page_ref = f" · p. {source['page']}" if source.get("page") else ""
+                    label = {"estimate_mad": "Estimation", "guarantee_mad": "Caution",
+                             "execution": "Exécution"}.get(field, field)
+                    ecrire(f"{label} : {source.get('document') or 'Pièce du dossier'}{page_ref}", 8, False, gris)
+    else:
+        amounts = ("Budget", o["amount"]), ("Caution", o["guarantee"])
+        ecrire("  |  ".join(f"{label} : {amount:,.0f} MAD" if amount is not None
+                          else f"{label} : à confirmer" for label, amount in amounts), 9, False, gris)
     source = o.get("url")
     if source and source.startswith(("https://", "http://")):
         label = "Ouvrir l’annonce sur le portail officiel"

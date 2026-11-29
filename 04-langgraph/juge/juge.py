@@ -103,6 +103,16 @@ def juger(date_cible: str, company: str | None = None) -> dict[str, Any]:
         entreprise = db_juge.entreprise_by_id(company_id)
         if not tender or not entreprise:
             continue
+        factors = _dict(sc.get("composantes"))
+        selected_lot = next((lot for lot in factors.get("lots", [])
+                             if lot.get("number") == factors.get("best_lot")), None)
+        if selected_lot:
+            tender = {**tender, "montant_mad": selected_lot.get("estimate_mad"),
+                      "caution_mad": selected_lot.get("guarantee_mad"),
+                      "delai_jours": (selected_lot.get("execution") or {}).get("days"),
+                      "qualifications_exigees": [],
+                      "extraction": {"caution_mad": selected_lot.get("guarantee_mad"),
+                                     "budget_mad": selected_lot.get("estimate_mad")}}
 
         preuve = docs.get(reference) or {}
         has_doc = bool(preuve.get("has_doc"))
@@ -112,7 +122,11 @@ def juger(date_cible: str, company: str | None = None) -> dict[str, Any]:
         # --- Contrôle 1 : caution vs capacité ---
         caution = _nombre(tender.get("caution_mad"))
         capacite = _nombre(entreprise.get("capacite_mad"))
-        if capacite is None or capacite <= 0:
+        if selected_lot:
+            ctrl_caution = {"not_required": "ok", "within": "ok", "above": "ko"}.get(
+                selected_lot.get("guarantee_status"), "inconnu"
+            )
+        elif capacite is None or capacite <= 0:
             ctrl_caution = "inconnu"
         elif caution is None or caution <= 0:
             ctrl_caution = "inconnu"
@@ -187,7 +201,15 @@ def juger(date_cible: str, company: str | None = None) -> dict[str, Any]:
         justifications = [{
             "constat": f"caution {_mad(caution)} vs capacité {_mad(capacite)}",
             "reference": "décret 2-22-431, art. 12",
-        }]
+        }] if not selected_lot else []
+        if selected_lot:
+            evidence = (selected_lot.get("sources", {}).get("guarantee_mad") or [{}])[0]
+            justifications.append({
+                "constat": f"Lot {selected_lot['number']} — caution "
+                           + ("non exigée" if selected_lot["guarantee_mad"] == 0 else _mad(caution)),
+                "reference": evidence.get("document") or "Avis officiel",
+                "pages": evidence.get("page"),
+            })
         if ctrl_caution == "inconnu":
             justifications.append({
                 "constat": "Caution ou capacité financière non vérifiée",
@@ -262,12 +284,15 @@ def juger(date_cible: str, company: str | None = None) -> dict[str, Any]:
             if ctrl_delai == "inconnu":
                 risques.append("vérifier le délai d'exécution dans l'avis officiel et le CCTP")
             if ctrl_delai == "risque":
-                risques.append("vérifier la faisabilité du planning avec le conducteur de travaux")
+                risques.append("vérifier le délai de livraison ou d’exécution avec l’équipe chargée du lot"
+                               if selected_lot else "vérifier la faisabilité du planning avec le conducteur de travaux")
             if extraction.get("penalty_text"):
                 risques.append("pénalités de retard mentionnées : " + str(extraction["penalty_text"])[:160])
             if extraction.get("visit"):
                 risques.append("visite ou reconnaissance des lieux mentionnée : " + str(extraction["visit"])[:160])
-            if _nombre(extraction.get("caution_mad")) is None:
+            if extraction.get("caution_mad") is None or (
+                not selected_lot and _nombre(extraction.get("caution_mad")) is None
+            ):
                 risques.append("caution non confirmée dans le dossier officiel")
             if _nombre(extraction.get("budget_mad")) is None:
                 risques.append("budget estimatif non confirmé dans le dossier officiel")

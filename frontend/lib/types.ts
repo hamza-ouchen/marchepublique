@@ -19,6 +19,21 @@ export type Citation = {
   pages?: string;
 };
 
+export type OpportunityLot = {
+  number: number;
+  title?: string | null;
+  estimate_mad?: number | null;
+  guarantee_mad?: number | null;
+  execution?: { days: number | null; label: string; starts_from?: string | null } | null;
+  match_score?: number | null;
+  confidence?: string | null;
+  factors?: Record<string, number | string | object>;
+  budget_status?: string;
+  guarantee_status?: string;
+  conflicts?: string[];
+  sources?: Record<string, Array<{ document?: string; page?: number; article?: string }>>;
+};
+
 export type Opportunity = {
   id: string;
   source_ref: string;
@@ -34,6 +49,9 @@ export type Opportunity = {
   amount: number | null;
   guarantee: number | null;
   match_score: number;
+  multi_lot?: boolean;
+  lots?: OpportunityLot[];
+  best_lot?: number | null;
   verdict: Verdict;
   risks: string[];
   reasons: string[];
