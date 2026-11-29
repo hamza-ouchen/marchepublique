@@ -86,6 +86,7 @@ def test_15fsjesac_lots_share_the_same_best_lot_decision_on_read(monkeypatch):
     opportunity = _opportunite({**tender, **score, **rows[0], "declared_lots": tender["lots"]}, PROFILE)
     result = opportunity["lots"]
     assert opportunity["best_lot"] == 1 and "Lot n°" not in opportunity["title"]["fr"]
+    assert opportunity["card_title"] == "Achat de fournitures en deux lots"
     assert opportunity["match_score"] == result[0]["match_score"]
     assert opportunity["verdict"] == result[0]["verdict"] == "study"
     assert opportunity["decision_reason"] == result[0]["decision_reason"]

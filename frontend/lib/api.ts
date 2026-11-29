@@ -2,11 +2,10 @@ import type {
   ChatResponse,
   CompanyProfile,
   DashboardResponse,
-  Lang,
   OpportunityDetail,
   Status,
 } from "./types";
-import { getAuth } from "../app/lib";
+import { clearAuth, getAuth } from "../app/lib";
 
 // Vide = même origine (le rewrite Next /api/* -> FastAPI). En local on peut
 // aussi viser directement http://127.0.0.1:8000 via .env.local.
@@ -28,6 +27,7 @@ async function request<T>(
     },
   });
   if (!response.ok) {
+    if (response.status === 401) handleUnauthorized();
     let detail = `Erreur ${response.status}`;
     try {
       const body = (await response.json()) as { detail?: string };
@@ -45,6 +45,13 @@ function authorization(): Record<string, string> {
   return auth ? { Authorization: `Bearer ${auth.token}` } : {};
 }
 
+function handleUnauthorized() {
+  clearAuth();
+  if (typeof window !== "undefined" && window.location.pathname !== "/login") {
+    window.location.replace("/login");
+  }
+}
+
 function params(values: Record<string, string | number | boolean | undefined | null>) {
   const query = new URLSearchParams();
   Object.entries(values).forEach(([key, value]) => {
@@ -59,6 +66,7 @@ function params(values: Record<string, string | number | boolean | undefined | n
 async function download(path: string, name: string, method = "GET") {
   const response = await fetch(`${BASE_URL}${path}`, { method, headers: authorization() });
   if (!response.ok) {
+    if (response.status === 401) handleUnauthorized();
     const body = await response.json().catch(() => null);
     throw new Error(typeof body?.detail === "string" ? body.detail : `Téléchargement indisponible (${response.status}).`);
   }
@@ -149,25 +157,6 @@ export const api = {
 function statusToBackend(status: Status): string {
   if (status === "prep") return "envoye";
   if (status === "submitted") return "gagne";
+  if (status === "lost") return "perdu";
   return "a_etudier";
-}
-
-export function formatDate(value: string | undefined, lang: Lang): string {
-  if (!value) return "—";
-  const date = new Date(`${value}T12:00:00`);
-  if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat(lang === "fr" ? "fr-MA" : "ar-MA", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  }).format(date);
-}
-
-export function formatMoney(value: number | null, lang: Lang): string {
-  if (value === null || value === undefined) return "—";
-  return new Intl.NumberFormat(lang === "fr" ? "fr-MA" : "ar-MA", {
-    style: "currency",
-    currency: "MAD",
-    maximumFractionDigits: 0,
-  }).format(value);
 }

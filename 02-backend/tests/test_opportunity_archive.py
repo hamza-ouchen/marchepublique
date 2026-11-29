@@ -12,7 +12,7 @@ def test_case_preserves_natural_title_and_lowers_portal_caps():
     mixed = "Achat de matériels au profit de la Faculté à Casablanca, en deux lots : - Lot n° 1 : Achat de matériels"
     assert display_title(mixed) == mixed
     assert display_title("L’ACHAT DE MATERIELS À CASABLANCA EN 2 LOTS : - Lot N°1") == (
-        "L’achat de materiels à casablanca en 2 lots : - Lot n° 1"
+        "L’achat de matériels à Casablanca en 2 lots : - Lot n° 1"
     )
 
 

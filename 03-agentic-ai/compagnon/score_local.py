@@ -26,7 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "02-backend"))
 sys.path.insert(0, str(ROOT / "04-langgraph"))
-from inspecteur.tender_lots import extract_lots, is_multi_lot  # noqa: E402
+from inspecteur.tender_lots import extract_lots, is_multi_lot, repair_stored_guarantee  # noqa: E402
 from lot_finance import guarantee_financial_status, lot_financial_status  # noqa: E402
 from opportunity_requirements import decision_evidence, folded  # noqa: E402
 _env = ROOT / "02-backend" / ".env"
@@ -122,7 +122,7 @@ def load_company(cur, company_id: str) -> dict | None:
     return dict(zip(cols, row)) if row else None
 
 
-def load_tenders(cur, collect_date: str, all_open: bool = False) -> list[dict]:
+def load_tenders(cur, collect_date: str, all_open: bool = False, reference: str | None = None) -> list[dict]:
     """Tenders à scorer.
 
     `all_open=True` sert au rattrapage d'une entreprise inscrite en cours de
@@ -155,6 +155,9 @@ def load_tenders(cur, collect_date: str, all_open: bool = False) -> list[dict]:
     if not all_open:
         sql += ' AND date_collecte = %s'
         params += (collect_date,)
+    if reference is not None:
+        sql += " AND t.reference = %s"
+        params += (reference,)
     cur.execute(sql, params)
     cols = [d[0] for d in cur.description]
     rows = [dict(zip(cols, r)) for r in cur.fetchall()]
@@ -277,6 +280,7 @@ def score_lots(tender: dict, company: dict) -> list[dict]:
     for lot in as_list(tender.get("lot_details")):
         if not isinstance(lot, dict):
             continue
+        lot = repair_stored_guarantee(lot)
         amount = lot.get("estimate_mad")
         guarantee = lot.get("guarantee_mad")
         duration = (lot.get("execution") or {}).get("days")
@@ -426,7 +430,8 @@ def _score_single(tender: dict, company: dict) -> dict | None:
 
 
 def run_scoring(company_id: str, collect_date: str,
-                all_open: bool = False, *, publish_verdicts: bool = False) -> dict:
+                all_open: bool = False, *, publish_verdicts: bool = False,
+                reference: str | None = None) -> dict:
     """Outil interne COMPAGNON : score déterministe + écriture idempotente."""
     import psycopg
 
@@ -437,7 +442,7 @@ def run_scoring(company_id: str, collect_date: str,
             company = load_company(cur, company_id)
             if not company:
                 raise RuntimeError(f"entreprise {company_id} introuvable ou inactive")
-            tenders = load_tenders(cur, collect_date, all_open=all_open)
+            tenders = load_tenders(cur, collect_date, all_open=all_open, reference=reference)
             scores = []
             for tender in tenders:
                 resultat = score(tender, company)
@@ -451,7 +456,8 @@ def run_scoring(company_id: str, collect_date: str,
                 DELETE FROM scores
                 WHERE company_id = %s AND (calcule_le AT TIME ZONE 'Africa/Casablanca')::date = %s
                   AND algo_version <> %s
-            """, (company_id, collect_date, version))
+                  AND (%s::text IS NULL OR reference = %s)
+            """, (company_id, collect_date, version, reference, reference))
             if all_open:
                 cur.execute("""
                     DELETE FROM scores

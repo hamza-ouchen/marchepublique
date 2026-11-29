@@ -1,6 +1,6 @@
 export type Lang = "fr" | "ar";
 export type Verdict = "go" | "study" | "nogo";
-export type Status = "study" | "prep" | "submitted";
+export type Status = "study" | "prep" | "submitted" | "lost";
 
 export type CompanyProfile = {
   name: string;
@@ -56,6 +56,7 @@ export type Opportunity = {
   id: string;
   source_ref: string;
   title: Record<Lang, string>;
+  card_title?: string;
   buyer: Record<Lang, string>;
   city: string;
   sector: string;
@@ -66,6 +67,7 @@ export type Opportunity = {
   publication_date?: string | null;
   amount: number | null;
   guarantee: number | null;
+  guarantee_status?: string | null;
   match_score: number;
   multi_lot?: boolean;
   lots?: OpportunityLot[];

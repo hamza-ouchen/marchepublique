@@ -1,4 +1,5 @@
 import type { Lang, OpportunityLot } from "@/lib/types";
+import { formatMoney } from "@/lib/tender-presentation";
 
 const text = {
   fr: {
@@ -27,10 +28,6 @@ const text = {
 
 export default function OpportunityLots({ lots, lang = "fr" }: { lots: OpportunityLot[]; lang?: Lang }) {
   const t = text[lang];
-  const money = new Intl.NumberFormat(lang === "ar" ? "ar-MA" : "fr-MA", {
-    style: "currency", currency: "MAD",
-  });
-
   return (
     <section className="space-y-3">
       <h2 className="font-display text-lg font-bold">{t.title}</h2>
@@ -44,9 +41,9 @@ export default function OpportunityLots({ lots, lang = "fr" }: { lots: Opportuni
             </div>;
           }
           const fields = [
-            ["estimate_mad", lot.estimate_mad == null ? t.pending : money.format(lot.estimate_mad)],
+            ["estimate_mad", lot.estimate_mad == null ? t.pending : formatMoney(lot.estimate_mad, lang)],
             ["guarantee_mad", lot.guarantee_mad == null ? t.pending : lot.guarantee_mad === 0
-              ? t.not_required : money.format(lot.guarantee_mad)],
+              ? t.not_required : formatMoney(lot.guarantee_mad, lang)],
             ["execution", lot.execution ? [
               lot.execution.label,
               lot.execution.starts_from ? t.serviceOrder : null,

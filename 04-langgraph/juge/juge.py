@@ -135,6 +135,7 @@ def evaluate(tender, entreprise, sc, preuve, selected_lot=None):
     # --- Contrôle 4 : délai atteignable ---
     delai = _nombre(tender.get("delai_jours"))
     execution = (selected_lot or {}).get("execution") or {}
+    duration = execution.get("label") or (f"{_jours(delai)} jours" if delai is not None else None)
     if delai is None and execution.get("label"):
         ctrl_delai = "risque"
     elif delai is None or delai <= 0:
@@ -190,7 +191,9 @@ def evaluate(tender, entreprise, sc, preuve, selected_lot=None):
         evidence_reason,
         guarantee_summary(caution, plafond) if ctrl_caution == "inconnu" else None,
         "Montant estimatif ou capacité financière non établis." if ctrl_ice != "ok" else None,
-        "Période d’exécution à confirmer avec votre équipe." if ctrl_delai != "ok" else None,
+        f"Délai d’exécution publié · {duration}. Confirmez les délais avec votre équipe."
+        if ctrl_delai == "risque" else "Délai d’exécution non établi dans les pièces disponibles."
+        if ctrl_delai == "inconnu" else None,
         "Les pièces disponibles ne permettent pas encore d’établir une décision favorable."
         if confiance != "eleve" else None,
         "Le Match reste inférieur au seuil requis pour préparer l’offre." if score < 75 else None,
@@ -244,9 +247,12 @@ def evaluate(tender, entreprise, sc, preuve, selected_lot=None):
             "reference": "avis officiel et CCTP du dossier",
         })
     elif ctrl_delai != "ok":
+        execution_source = ((selected_lot or {}).get("sources", {}).get("execution") or [{}])[0]
         justifications.append({
-            "constat": f"délai {_jours(delai)} jours — à vérifier",
-            "reference": "cctp du dossier officiel",
+            "constat": f"{prefix}Délai d’exécution publié · {duration}.",
+            "reference": execution_source.get("document") or "Dossier officiel",
+            "article": execution_source.get("article"),
+            "pages": execution_source.get("page"),
         })
 
     # --- Risques établis lors des contrôles ---
@@ -258,7 +264,8 @@ def evaluate(tender, entreprise, sc, preuve, selected_lot=None):
         if caution_status in {"unknown", "capacity_unknown", "above"}:
             risques.append(guarantee_summary(caution, plafond))
         if ctrl_ice == "inconnu":
-            risques.append("confirmer le montant estimatif et l'attestation de capacité dans le dossier officiel")
+            risques.append("Montant estimatif non établi dans les pièces disponibles." if montant is None
+                           else "Renseignez votre budget cible pour comparer ce montant au profil.")
         if ctrl_ice == "risque":
             risques.append("confirmer la capacité financière avec un partenaire")
         if qual_reason:
@@ -268,14 +275,11 @@ def evaluate(tender, entreprise, sc, preuve, selected_lot=None):
         if ctrl_delai == "inconnu":
             risques.append("vérifier le délai d'exécution dans l'avis officiel et le CCTP")
         if ctrl_delai == "risque":
-            risques.append("vérifier le délai de livraison ou d’exécution avec l’équipe chargée du lot"
-                           if selected_lot else "vérifier la faisabilité du planning avec le conducteur de travaux")
+            risques.append(f"{prefix}Délai d’exécution publié · {duration}. Confirmez les délais avec votre équipe.")
         if extraction.get("penalty_text"):
             risques.append("pénalités de retard mentionnées : " + str(extraction["penalty_text"])[:160])
         if extraction.get("visit"):
             risques.append("visite ou reconnaissance des lieux mentionnée : " + str(extraction["visit"])[:160])
-        if montant is None:
-            risques.append("budget estimatif non confirmé dans le dossier officiel")
 
     return verdict, controles, justifications, risques
 

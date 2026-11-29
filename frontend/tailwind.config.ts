@@ -20,6 +20,9 @@ const config: Config = {
         terra: "#c2603a",
         muted: "#66717b",
         line: "#dcd6cb",
+        surface: "#fffdf9",
+        "surface-muted": "#faf7f0",
+        "ink-soft": "#405163",
         // Alias historiques conservés
         emerald: "#1f6b52",
         emeraldbg: "#e4efe8",

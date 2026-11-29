@@ -39,16 +39,39 @@ from daily_jobs import enqueue, list_companies as list_daily_companies, mark_ini
 
 app = FastAPI(title="Soukna Workflow API", version="1.1.0")
 
+_logger = logging.getLogger(__name__)
+
+
+def _debug_errors() -> bool:
+    """Détails d'erreur exposés au client uniquement en mode debug explicite."""
+    return os.getenv("SOU9NA_DEBUG", os.getenv("DEBUG", "")).strip().lower() in {
+        "1", "true", "yes", "oui",
+    }
+
+
+def _is_production() -> bool:
+    env = (os.getenv("SOU9NA_ENV") or os.getenv("APP_ENV")
+           or os.getenv("ENV") or "").strip().lower()
+    return env in {"production", "prod"}
+
 
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
-    """500 JSON avec en-têtes CORS (ExceptionMiddleware est DANS le
-    middleware CORS) : le navigateur voit la vraie erreur au lieu d'un
-    blocage CORS trompeur quand une requête crash."""
-    return JSONResponse(
-        status_code=500,
-        content={"detail": f"erreur serveur : {type(exc).__name__}: {str(exc)[:200]}"},
+    """500 générique (CORS conservé) : le détail reste côté serveur.
+
+    Un request_id permet de rapprocher la réponse client du log serveur.
+    Les détails ne sont renvoyés que si un flag DEBUG-like est activé.
+    """
+    request_id = uuid.uuid4().hex
+    _logger.error(
+        "Unhandled error request_id=%s path=%s: %s: %s",
+        request_id, request.url.path, type(exc).__name__, exc,
+        exc_info=(type(exc), exc, exc.__traceback__),
     )
+    contenu: dict[str, Any] = {"detail": "Internal server error", "request_id": request_id}
+    if _debug_errors():
+        contenu["detail"] = f"erreur serveur : {type(exc).__name__}: {str(exc)[:200]}"
+    return JSONResponse(status_code=500, content=contenu)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=config.CORS_ORIGINS,
@@ -458,15 +481,24 @@ async def process_incoming(msg: dict[str, str]) -> None:
             pass
 
 
+_WEBHOOK_SECRET_WARNED = False
+
+
 def _verify_meta_signature(raw_body: bytes, signature_header: str | None) -> bool:
     """Vérifie X-Hub-Signature-256 (Meta signe le corps brut avec l'App Secret).
 
-    Retourne True si la signature est valide OU si WHATSAPP_APP_SECRET
-    est vide (mode dev local) ; False si le secret est configuré et la
-    signature absente/mismatch.
+    Secret vide : toléré hors production (avec un avertissement unique),
+    refusé en production. Sinon, signature absente/invalide => False.
     """
+    global _WEBHOOK_SECRET_WARNED
     secret = config.WHATSAPP_APP_SECRET
     if not secret:
+        if _is_production():
+            return False
+        if not _WEBHOOK_SECRET_WARNED:
+            print("[webhook] WARN WHATSAPP_APP_SECRET absent : signature non vérifiée "
+                  "(dev local uniquement)", flush=True)
+            _WEBHOOK_SECRET_WARNED = True
         return True
     if not signature_header or not signature_header.startswith("sha256="):
         return False
