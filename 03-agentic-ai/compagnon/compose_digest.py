@@ -11,6 +11,8 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
+from inspecteur.tender_lots import is_multi_lot, repair_stored_guarantee
+
 import psycopg
 from psycopg.rows import dict_row
 
@@ -69,7 +71,9 @@ def composer(date_cible: str, company: str | None = None) -> dict[str, Any]:
             cur.execute(
                 "SELECT s.reference, s.match_total, s.composantes, v.verdict, "
                 "       v.controles, v.justifications, v.risques_a_verifier, "
-                "       t.objet, t.date_remise, t.heure_remise, t.organisme "
+                "       t.objet, t.date_remise, t.heure_remise, t.organisme, t.region, "
+                "       t.source_url, t.reference_officielle, t.montant_mad, t.caution_mad, "
+                "       t.lots, t.lot_details, t.delai_jours "
                 "FROM scores s "
                 "LEFT JOIN verdicts v "
                 "  ON v.company_id = s.company_id AND v.reference = s.reference "
@@ -107,11 +111,30 @@ def composer(date_cible: str, company: str | None = None) -> dict[str, Any]:
             risques = _json_value(r.get("risques_a_verifier"), [])
             justifications = _json_value(r.get("justifications"), [])
             citation = justifications[0] if justifications and isinstance(justifications[0], dict) else {}
+            components = _json_value(r.get("composantes"), {})
+            multi_lot = is_multi_lot(r)
+            lot_number = components.get("best_lot") if multi_lot else None
+            lot = next((repair_stored_guarantee(item) for item in _json_value(r.get("lot_details"), [])
+                        if isinstance(item, dict) and item.get("number") == lot_number), {}) if lot_number else {}
+            caution = r.get("caution_mad")
+            guarantee = (caution if caution and caution > 0 else
+                         0 if components.get("guarantee_status") == "not_required" else None)
+            execution = lot.get("execution") or {}
+            execution_label = " · ".join(str(execution[key]) for key in ("label", "starts_from") if execution.get(key))
+            if not multi_lot and r.get("delai_jours") and r["delai_jours"] > 0:
+                execution_label = f"{r['delai_jours']} jours"
             ligne = {
                 "reference": r["reference"],
-                "lot_number": _json_value(r.get("composantes"), {}).get("best_lot"),
-                "objet": r.get("objet") or "",
+                "reference_officielle": r.get("reference_officielle") or r["reference"],
+                "lot_number": lot_number,
+                "objet": lot.get("title") or r.get("objet") or "",
                 "organisme": r.get("organisme") or "",
+                "region": r.get("region") or "",
+                "source_url": r.get("source_url") or "",
+                "estimate_mad": float(lot["estimate_mad"]) if lot.get("estimate_mad") is not None else
+                                float(r["montant_mad"]) if not multi_lot and r.get("montant_mad") else None,
+                "guarantee_mad": lot.get("guarantee_mad") if multi_lot else float(guarantee) if guarantee is not None else None,
+                "execution": execution_label,
                 "match": r["match_total"],
                 "remise": str(r["date_remise"]) if r.get("date_remise") else "",
                 "heure_remise": str(r["heure_remise"])[:5] if r.get("heure_remise") else "",

@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 import psycopg
 from psycopg.rows import dict_row
-from digest_presentation import render_digest
+from digest_presentation import render_digest, whatsapp_variables
 
 _ROOT = Path(__file__).resolve().parents[2]
 _ENV = _ROOT / "02-backend" / ".env"
@@ -130,8 +130,8 @@ def distribuer(date_cible: str, company: str | None = None) -> dict[str, Any]:
                 res = session.call("envoyer_whatsapp", {
                     "appelant": "COMPAGNON",
                     "destinataire": ent["whatsapp"],
-                    "nom_gabarit": "digest",
-                    "variables": variables,
+                    "nom_gabarit": "digest_decisions",
+                    "variables": whatsapp_variables(variables["nom_client"], date_cible, contenu_fr),
                     "ref": ref,
                 })
                 if res.get("succes"):

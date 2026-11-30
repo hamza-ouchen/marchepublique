@@ -61,6 +61,13 @@ GABARITS: dict[str, Gabarit] = {
         variables=_VARS_DIGEST,
         description="Résumé quotidien des appels d'offres pertinents pour un client (COMPAGNON, WhatsApp principal + email de secours).",
     ),
+    "digest_decisions": Gabarit(
+        nom="digest_decisions",
+        appelants=("COMPAGNON",),
+        canaux=("whatsapp",),
+        variables=("jour", "nom_client", "a_preparer", "a_etudier", "a_ecarter", "priorite", "lien_dashboard"),
+        description="Synthèse WhatsApp des décisions, avec le dossier à examiner en priorité.",
+    ),
     "conversation": Gabarit(
         nom="conversation",
         appelants=("CONCIERGE",),
