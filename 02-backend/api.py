@@ -82,6 +82,10 @@ app.add_middleware(
 
 app.include_router(dashboard_router)
 
+from bidprep_api import router as preparation_router  # noqa: E402
+
+app.include_router(preparation_router)
+
 GRAPH = build_graph()
 
 

@@ -950,6 +950,12 @@ def chat(message: str = Query(..., min_length=1),
     """Utilise le même moteur local que le service CONCIERGE A2A."""
     company_id = _require_company(company_id, scope)
     request_id = f"chat-{uuid.uuid4().hex[:12]}"
+    if scope is not None:
+        from bidprep_concierge import preparation_reply
+
+        result = preparation_reply(message, scope)
+        if result is not None:
+            return result
     reponse = repondre(message, company_id, date)
     reponse.setdefault("donnees", {})["source"] = "concierge_local"
     trace("concierge_flow", "ok", request_id, company_id, None,
