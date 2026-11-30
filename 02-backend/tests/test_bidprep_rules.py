@@ -1,6 +1,9 @@
 from datetime import date, time
 from decimal import Decimal
 from io import BytesIO
+import os
+from subprocess import CompletedProcess
+from types import SimpleNamespace
 from zipfile import ZipFile
 
 import pytest
@@ -8,6 +11,7 @@ from fastapi import HTTPException
 
 from bidprep_alerts import in_quiet_hours
 from bidprep_concierge import preparation_reply
+import bidprep_files
 from bidprep_files import bounded_pdf_rows, intake, docx, spreadsheet_rows, xlsx
 from bidprep_rules import document_status, preparation_audit, price_totals, requirements, schedule
 
@@ -49,6 +53,7 @@ def test_quiet_hours_and_safe_office_export(monkeypatch):
     assert in_quiet_hours(time(6),time(22),time(7))
     assert not in_quiet_hours(time(7),time(22),time(7))
     monkeypatch.delenv("SOU9NA_BIDPREP_CLAMDSCAN",raising=False)
+    monkeypatch.delenv("SOU9NA_BIDPREP_MPCMDRUN", raising=False)
     assert intake("test.pdf",b"%PDF-1.4\n")[-1]=="quarantined"
     with pytest.raises(HTTPException):
         intake("test.pdf",b"MZ")
@@ -59,6 +64,23 @@ def test_quiet_hours_and_safe_office_export(monkeypatch):
     assert list(spreadsheet_rows(xlsx([["Article", "Quantité"], ["1", "2.25"]]))) == [
         ["Article", "Quantité"], ["1", "2.25"],
     ]
+
+
+@pytest.mark.parametrize(("code", "confirmed", "expected"), [
+    (0, True, "clean"), (0, False, "quarantined"), (2, True, "quarantined"),
+])
+def test_defender_requires_positive_file_verdict(monkeypatch, tmp_path, code, confirmed, expected):
+    monkeypatch.delenv("SOU9NA_BIDPREP_CLAMDSCAN", raising=False)
+    monkeypatch.setenv("SOU9NA_BIDPREP_MPCMDRUN", str(tmp_path / "MpCmdRun.exe"))
+    monkeypatch.setattr(bidprep_files, "sys", SimpleNamespace(platform="win32"))
+
+    def run(command, **kwargs):
+        assert "-DisableRemediation" in command
+        verdict = b"Scanning " + os.fsencode(command[-1]) + b" found no threats.\r\n" if confirmed else b""
+        return CompletedProcess(command, code, stdout=b"Scan finished.\r\n" + verdict)
+
+    monkeypatch.setattr(bidprep_files.subprocess, "run", run)
+    assert bidprep_files.scan(b"%PDF-1.4\n") == expected
 
 
 def test_pdf_quote_proposes_only_price_column_and_cites_page():

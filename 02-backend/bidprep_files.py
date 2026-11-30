@@ -59,16 +59,25 @@ def intake(filename, content):
 
 def scan(content):
     scanner = os.getenv("SOU9NA_BIDPREP_CLAMDSCAN")
-    if not scanner:
+    defender = os.getenv("SOU9NA_BIDPREP_MPCMDRUN")
+    if scanner:
+        command = [scanner, "--no-summary"]
+    elif sys.platform == "win32" and defender and Path(defender).is_absolute() and Path(defender).name.lower() == "mpcmdrun.exe":
+        command = [defender, "-Scan", "-ScanType", "3", "-DisableRemediation", "-File"]
+    else:
         return "quarantined"
     try:
         with TemporaryDirectory(prefix="sou9na-vault-") as folder:
             path = Path(folder, "attachment")
             path.write_bytes(content)
-            result = subprocess.run([scanner, "--no-summary", str(path)], timeout=20,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            result = subprocess.run([*command, str(path)], timeout=20,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return "quarantined"
+    if not scanner:
+        # Defender can use the same nonzero code for detections and scanner failures.
+        clean = b"Scanning " + os.fsencode(path) + b" found no threats."
+        return "clean" if result.returncode == 0 and clean in result.stdout.splitlines() else "quarantined"
     if result.returncode == 1:
         raise HTTPException(422, "Fichier refusé par le contrôle de sécurité.")
     return "clean" if result.returncode == 0 else "quarantined"
