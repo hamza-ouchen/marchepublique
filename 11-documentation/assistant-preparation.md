@@ -1,0 +1,54 @@
+# Assistant de préparation des offres
+
+La préparation est accessible à une entreprise depuis un dossier suivi. Une salle correspond à une référence et à un lot officiel. Le lot est obligatoire si l’allotissement est établi. La salle conserve les exigences publiées et leurs références. Les décisions de Match et le parcours d’inscription continuent d’utiliser leurs mécanismes existants.
+
+Le schéma `bidprep` sépare le coffre, ses versions, les salles, les lignes du bordereau, les devis, les brouillons, les approbations, les notifications et les audits. Les liens entre objets portent la clé de l’entreprise. Le service dérive cette clé de la session, applique les contraintes de propriété dans la base et utilise un rôle serveur.
+
+Les routes `/api/preparation` couvrent la disponibilité, le coffre, les fournisseurs et les salles. Les commandes sensibles utilisent des approbations enregistrées. Modifier une salle après approbation invalide la décision de préparation. Le journal conserve les identifiants et états nécessaires au suivi.
+
+L’interface transmet au Concierge une référence, jamais un dossier brut. Le service de préparation traite les données extraites comme des données non fiables. Les calculs, transitions et exports sont déterministes. L’entreprise conserve la responsabilité de vérifier, signer et déposer le dossier.
+
+## Mise en service
+
+1. Exécuter `02-backend/migrations/029_bid_preparation.sql` dans une transaction sur PostgreSQL 15 ou supérieur avec `pgcrypto`. Le rôle de l’API doit avoir les droits requis sur le schéma et ses séquences. Préférer un rôle sans `BYPASSRLS`. Toutes les requêtes du service imposent également leur propre filtre d’entreprise.
+2. Générer une clé hors du dépôt et définir `SOU9NA_BIDPREP_ENCRYPTION_KEY` (32 caractères au minimum). Conserver la clé dans le gestionnaire de secrets et prévoir sa sauvegarde avant tout déploiement. Une rotation nécessite de rechiffrer les versions existantes.
+3. Définir `SOU9NA_BIDPREP_CLAMDSCAN` avec le chemin absolu du scanner ClamAV. Un scanner absent, indisponible ou en erreur laisse le fichier en quarantaine. Un nouvel envoi produit une nouvelle version contrôlée.
+4. Activer `SOU9NA_BIDPREP=1` dans l’API et le worker. `SOU9NA_BIDPREP_PLANS` est une liste séparée par des virgules. Vide, elle autorise tous les plans pour les comptes actifs.
+5. Configurer les modèles de Canaux puis activer, au besoin, `SOU9NA_BIDPREP_RFQ_EMAIL`, `SOU9NA_BIDPREP_ALERTS_EMAIL` ou `SOU9NA_BIDPREP_ALERTS_WHATSAPP` avec `MCP_CANAUX_URL` et `MCP_AUTH_TOKEN`. Les alertes externes nécessitent une URL HTTPS de Sou9na et les consentements enregistrés. Les modèles WhatsApp doivent être effectivement approuvés chez Meta avant activation.
+
+Variables de limites avec leurs valeurs par défaut
+
+Définir `SOU9NA_BIDPREP_CHANNEL_KEY` (32 caractères au minimum) dans l’API, le worker et Canaux uniquement. Cette clé distincte signe le contenu et le destinataire pour une durée de 60 secondes.
+
+| Variable | Valeur |
+| --- | --- |
+| `SOU9NA_BIDPREP_STORAGE_MIB` | 100 Mio par entreprise |
+| `SOU9NA_BIDPREP_PACK_MIB` | 40 Mio de pièces par export |
+| `SOU9NA_BIDPREP_RFQS_PER_DAY` | 30 |
+| `SOU9NA_BIDPREP_EXPORTS_PER_DAY` | 30 |
+| `SOU9NA_BIDPREP_EXPIRY_DAYS` | 30 jours pour l’état du coffre |
+| `SOU9NA_BIDPREP_RETENTION_DAYS` | 0, purge automatique désactivée |
+
+## API et exploitabilité
+
+| Périmètre | Routes sous `/api/preparation` |
+| --- | --- |
+| Accès | `GET /capabilities` |
+| Coffre | `GET/POST /vault`, historique, téléchargement par version et suppression |
+| Salles | `POST /rooms`, lecture, édition d’item, revue du périmètre, approbation et export |
+| Brouillons | Création, comparaison, approbation, DOCX et PDF |
+| Fournisseurs | Liste, création, import CSV, désinscription, suppression |
+| Demandes de prix | Création par salle, lecture, approbation, envoi par destinataire et export |
+| Devis | Saisie, confirmation par ligne et reprise explicite d’un coût vérifié en MAD |
+| Chiffrage | Lignes, TVA, hypothèses et export Excel/PDF |
+| Rappels | Liste, lecture et préférences |
+
+Le worker quotidien utilise le fuseau Africa/Casablanca. L’expiration est inclusive à sa date. Une validité inconnue bloque la préparation jusqu’à clarification. Les envois ont une réservation persistante par destinataire ou par canal et jour. Tracer `rfq_recipients`, `notification_deliveries` et `audit_events` avec le rôle d’exploitation. Un état `dispatching` durable ou `ambiguous` demande une vérification auprès du fournisseur de messagerie avant toute reprise manuelle.
+
+La suppression du coffre enlève les versions et remet la préparation liée en brouillon. La rétention automatique, si activée, ne purge que les versions remplacées et inutilisées. Les sauvegardes, journaux et fournisseurs de messagerie ont leurs politiques propres. Faire valider la durée et les procédures d’accès, rectification et effacement avant lancement. La migration descendante détruit les données du schéma de préparation et doit être précédée d’une sauvegarde.
+
+Le service utilise des blobs PostgreSQL chiffrés et des téléchargements authentifiés. Le passage à un bucket objet privé, l’auto-remplissage des formulaires officiels, l’extraction de lignes de devis PDF/Excel, l’import du BPDE et le classement automatique des enveloppes restent des extensions. Les formulaires officiels identifiés sont signalés à l’utilisateur pour remplissage et dépôt manuel dans le coffre. Le Concierge fournit un lien vers la salle et le décompte de ses blocages, via un chemin déterministe sans traitement LLM ou action d’envoi.
+
+## Tests locaux
+
+Utiliser un PostgreSQL jetable nommé `bidprep_test` et définir `SOU9NA_BIDPREP_TEST_DSN`. Le test crée ses fixtures avec une transaction annulée, simule le scanner et le canal, et ne charge aucun dossier réel. Pour les tests hors connexion, laisser cette variable absente.

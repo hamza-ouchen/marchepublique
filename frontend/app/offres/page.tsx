@@ -7,6 +7,7 @@ import { formatRegion, sourceHref } from "@/lib/tender-presentation";
 import { getAuth } from "@/app/lib";
 import BrandLoader from "@/app/brand-loader";
 import BidMargin from "@/components/bid-margin";
+import PreparationLink from "@/components/preparation-link";
 import DecisionBrief from "@/components/decision-brief";
 import OpportunityLots from "@/components/opportunity-lots";
 import type { Lang, OpportunityAction, OpportunityDetail } from "@/lib/types";
@@ -348,6 +349,7 @@ export default function OfferDetailPage() {
           <div className="dossier-meta"><bdi dir="ltr">{o.source_ref}</bdi><bdi dir="ltr">{formatRegion(o.city)}</bdi></div>
           <h1 dir="auto">{o.official_title || o.title[lang]}</h1>
           <p>{o.buyer[lang] || o.buyer.fr}</p>
+          <PreparationLink lang={lang} offer={o}/>
         </header>
 
         <nav aria-label={t("tabAnalysis")} className="premium-tabs mb-7 mt-4 flex flex-wrap gap-x-6 gap-y-1 border-b border-line">

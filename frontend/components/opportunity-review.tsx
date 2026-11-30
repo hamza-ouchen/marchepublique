@@ -6,6 +6,7 @@ import DecisionBrief from "./decision-brief";
 import OpportunityLots from "./opportunity-lots";
 import ReviewPlan from "./review-plan";
 import SourceReference from "./source-reference";
+import PreparationLink from "./preparation-link";
 import { api } from "@/lib/api";
 import { formatRegion, opportunityHref } from "@/lib/tender-presentation";
 import { followingLabels } from "@/lib/tender-i18n";
@@ -97,7 +98,8 @@ export default function OpportunityReview({ offer, lang, onClose, onSave, saving
           <p>{ar ? "مساهمة كل عامل في آخر تقييم مسجل." : "Contribution de chaque facteur au dernier score enregistré."}</p>
           <dl>{factors.map(([key,label,max]) => <div key={key}><dt>{label}</dt><dd>{typeof o.breakdown[key] === "number" ? o.breakdown[key] + " / " + max : "—"}</dd></div>)}</dl></details>}
       </div>
-      <footer className="drawer-actions"><button type="button" className="review-secondary" disabled={saving} onClick={onSave}>{followingLabels[lang][offer.saved ? "unfollow" : "follow"]}</button>
+      <footer className="drawer-actions flex-wrap gap-2"><button type="button" className="review-secondary" disabled={saving} onClick={onSave}>{followingLabels[lang][offer.saved ? "unfollow" : "follow"]}</button>
+        <PreparationLink lang={lang} offer={{...o, saved:offer.saved}}/>
         <Link className="review-primary" href={opportunityHref(o.id)}>{ar?"فتح الملف الكامل":"Voir le dossier complet"} <span aria-hidden="true">↗</span></Link></footer>
     </div>
   </dialog>;

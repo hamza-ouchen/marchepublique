@@ -6,6 +6,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import OpportunityReview from "@/components/opportunity-review";
+import PreparationLink from "@/components/preparation-link";
 import ChatPanel from "@/components/chat-panel";
 import TenderCard from "@/components/tender-card";
 import { formatDate as fmtDate, formatRegion, opportunityHref, deadlineTimestamp } from "@/lib/tender-presentation";
@@ -1178,6 +1179,7 @@ export default function DashboardPage() {
     <div className="client-workspace min-h-screen text-ink">
       {headerEl}
       {tabsEl}
+      <PreparationLink lang={lang}/>
 
       <main className="workspace-main mx-auto px-4 lg:px-8 py-6 space-y-6">
         {apiError && (

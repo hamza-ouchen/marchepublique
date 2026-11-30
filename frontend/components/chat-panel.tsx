@@ -9,6 +9,7 @@ type Message = {
   texte: string;
   citation?: ChatResponse["citation"];
   hitl?: boolean;
+  preparation?: { url: string; label: string };
 };
 
 const SUGGESTIONS: Record<Lang, string[]> = {
@@ -92,6 +93,9 @@ export default function ChatPanel({
           texte: reponse.texte,
           citation: reponse.citation,
           hitl: reponse.hitl,
+          preparation: typeof reponse.donnees?.preparation_url === "string" && reponse.donnees.preparation_url.startsWith("/preparation?")
+            && typeof reponse.donnees.preparation_label === "string"
+            ? {url:reponse.donnees.preparation_url,label:reponse.donnees.preparation_label} : undefined,
         },
       ]);
     } catch {
@@ -144,6 +148,8 @@ export default function ChatPanel({
                   }`}
                 >
                   {m.texte}
+                  {m.preparation && <a className="mt-2 inline-flex min-h-11 items-center rounded border border-line px-2 font-bold text-greenbrand"
+                    href={m.preparation.url}>{m.preparation.label}</a>}
                   {m.hitl && (
                     <div className="mt-2 inline-block rounded bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
                       ⚠ {t.hitl}
