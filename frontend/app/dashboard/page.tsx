@@ -8,7 +8,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import OpportunityReview from "@/components/opportunity-review";
 import ChatPanel from "@/components/chat-panel";
 import TenderCard from "@/components/tender-card";
-import { formatDate as fmtDate, formatRegion, opportunityHref } from "@/lib/tender-presentation";
+import { formatDate as fmtDate, formatRegion, opportunityHref, deadlineTimestamp } from "@/lib/tender-presentation";
+import { followingLabels, verdictLabels } from "@/lib/tender-i18n";
 import { api } from "@/lib/api";
 import type { CompanyProfile, Opportunity } from "@/lib/types";
 import { clearAuth, getAuth } from "../lib";
@@ -35,13 +36,13 @@ const CITIES = ["Casablanca", "Rabat", "Tanger", "Marrakech", "Agadir"];
 const T: Record<Lang, Record<string, string>> = {
   fr: {
     espacePro: "Espace Pro",
-    searchPlaceholder: "Mots-clés, acheteur, ville...",
+    searchPlaceholder: "Objet, référence, acheteur ou ville",
     notifications: "Notifications",
     notifTitle: "Notifications récentes",
     noNotif: "Aucune notification pour l'instant",
     logout: "Déconnexion",
     tabFeed: "Tableau de bord",
-    tabDossiers: "Mes Dossiers",
+    tabDossiers: followingLabels.fr.saved,
     tabProfile: "Profil Entreprise",
     tabAlerts: "Alertes & Synthèse",
 
@@ -63,15 +64,15 @@ const T: Record<Lang, Record<string, string>> = {
     typeAO: "Appel d'offres",
     typeBC: "Bon de commande",
     typeConsult: "Consultation",
-    verdictGo: "✓ GO uniquement",
+    verdictGo: "✓ À préparer",
     verdictStudy: "! À étudier",
-    verdictNogo: "× NO-GO",
+    verdictNogo: "× À écarter",
     new24: "Nouveaux 24h",
     resetBtn: "Réinitialiser",
     oppsFound: "opportunités trouvées selon vos critères",
     sortBy: "Trier par :",
     sortMatch: "Score de Match (Décroissant)",
-    sortDeadline: "Échéance imminente",
+    sortDeadline: "Clôture la plus proche",
     noResultsTitle: "Aucune opportunité ne correspond à ces filtres",
     noResultsText: "Essayez de modifier votre recherche ou de réinitialiser vos filtres.",
     newBadge: "NOUVEAU",
@@ -104,7 +105,7 @@ const T: Record<Lang, Record<string, string>> = {
       "Le résumé Sou9na est indicatif. Consultez le dossier de consultation officiel avant tout engagement.",
     openSourceBtn: "Ouvrir l'avis sur le portail",
     closeBtn: "Fermer",
-    saveDossier: "Enregistrer dans Mes Dossiers",
+    saveDossier: "Enregistrer dans Mes dossiers",
     savedDossier: "Dossier Enregistré",
 
     dossiersTitle: "Suivi des Dossiers & Candidatures",
@@ -155,14 +156,14 @@ const T: Record<Lang, Record<string, string>> = {
     noDigest: "Aucune synthèse reçue pour l'instant.",
     saveAlertsBtn: "Sauvegarder mes préférences",
 
-    savedToast: "Opportunité enregistrée dans Mes Dossiers",
+    savedToast: "Opportunité enregistrée dans Mes dossiers",
     removedToast: "Opportunité retirée de vos dossiers",
     profileSavedToast: "Profil entreprise sauvegardé ✅",
     alertSavedToast: "Préférences d'alertes enregistrées.",
 
-    verdictGoPill: "GO — À considérer",
+    verdictGoPill: "À préparer",
     verdictStudyPill: "À étudier",
-    verdictNogoPill: "NO-GO",
+    verdictNogoPill: "À écarter",
     reasonGo: "Bonne adéquation sectorielle et géographique. Vérifiez les exigences techniques avant de décider.",
     reasonStudy: "L'opportunité pourrait convenir, mais certaines conditions méritent une vérification.",
     reasonNo: "L'opportunité semble peu adaptée au profil ou présente une contrainte importante.",
@@ -179,7 +180,7 @@ const T: Record<Lang, Record<string, string>> = {
   },
   ar: {
     espacePro: "فضاء المقاولة",
-    searchPlaceholder: "كلمات مفتاحية، جهة الشراء، المدينة...",
+    searchPlaceholder: "الموضوع أو المرجع أو الجهة أو المدينة",
     notifications: "الإشعارات",
     notifTitle: "الإشعارات الأخيرة",
     noNotif: "لا توجد إشعارات حالياً",
@@ -442,7 +443,7 @@ export default function DashboardPage() {
     if (lang === "ar") {
       return `مرحباً،\n\nملخص ${dateFr} :\n\n📋 أفرص مختارة :\n${lignes.join("\n") || "  لا توجد فرص"}\n\n📊 توصية تقدّم: ${s.go} · للدراسة: ${s.a_etudier} · تجاوز: ${s.no_go}`;
     }
-    return `Bonjour,\n\nVoici votre synthèse du ${dateFr} :\n\n📋 Opportunités sélectionnées :\n${lignes.join("\n") || "  Aucune opportunité"}\n\n📊 GO : ${s.go} · À étudier : ${s.a_etudier} · NO-GO : ${s.no_go}`;
+    return `Bonjour,\n\nVoici votre synthèse du ${dateFr} :\n\n📋 Opportunités sélectionnées :\n${lignes.join("\n") || "  Aucune opportunité"}\n\n📊 À préparer : ${s.go} · À étudier : ${s.a_etudier} · À écarter : ${s.no_go}`;
   }, [digestInfo, lang]);
 
   // filtres
@@ -451,7 +452,7 @@ export default function DashboardPage() {
   const [city, setCity] = useState("all");
   const [verdict, setVerdict] = useState("all");
   const [otype, setOtype] = useState("all");
-  const [sort, setSort] = useState("score");
+  const [sort, setSort] = useState("deadline");
 
   // drawer + notifications
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -588,7 +589,7 @@ export default function DashboardPage() {
     });
     out.sort((a, b) =>
       sort === "deadline"
-        ? (a.deadline || "9999").localeCompare(b.deadline || "9999")
+        ? deadlineTimestamp(a.deadline, a.deadline_time) - deadlineTimestamp(b.deadline, b.deadline_time)
         : (b.match_score ?? -1) - (a.match_score ?? -1),
     );
     return out;
@@ -659,13 +660,13 @@ export default function DashboardPage() {
     setCity("all");
     setVerdict("all");
     setOtype("all");
-    setSort("score");
+    setSort("deadline");
   }
 
   // ---------------------------------------------------------- header
   const headerEl = (
     <header className="sticky top-0 z-40 bg-[#f5f0e6ed] backdrop-blur-md border-b border-line px-4 lg:px-8 py-3">
-      <div className="max-w-[1400px] mx-auto flex items-center justify-between gap-4">
+      <div className="workspace-header-row max-w-[1400px] mx-auto flex items-center justify-between gap-4">
         <div className="flex items-center gap-6">
           <a href="/" className="flex items-center gap-2 text-xl font-bold tracking-tight text-ink">
             <svg className="w-8 h-8 text-greenbrand" viewBox="0 0 40 40" fill="none" aria-hidden="true">
@@ -678,29 +679,10 @@ export default function DashboardPage() {
               {t("espacePro")}
             </span>
           </a>
-          <div className="hidden md:flex items-center relative w-64 lg:w-80">
-            <svg
-              className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 rtl:right-3 rtl:left-auto text-muted"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-            </svg>
-            <input
-              type="text"
-              aria-label={t("filterKeyword")} value={kw}
-              onChange={(e) => {
-                setKw(e.target.value);
-                setTab("feed");
-              }}
-              placeholder={t("searchPlaceholder")}
-              className="w-full bg-white border border-line rounded-lg pl-9 rtl:pr-9 rtl:pl-3 pr-3 py-1.5 text-xs text-ink placeholder-muted focus:border-greenbrand focus:ring-1 focus:ring-greenbrand transition-all"
-            />
-          </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="workspace-header-tools flex items-center gap-3">
+          {companyId && <ChatPanel lang={lang} companyId={companyId} />}
           <button
             onClick={toggleLang}
             type="button"
@@ -724,7 +706,7 @@ export default function DashboardPage() {
               )}
             </button>
             {notifOpen && (
-              <div className="absolute right-0 rtl:right-auto rtl:left-0 mt-2 w-80 bg-white border border-line rounded-lg shadow-xl p-3 z-50">
+              <div className="workspace-notifications absolute right-0 rtl:right-auto rtl:left-0 mt-2 w-80 bg-white border border-line rounded-lg shadow-xl p-3 z-50">
                 <div className="flex items-center justify-between border-b border-line pb-2 mb-2">
                   <span className="text-xs font-bold text-ink">{t("notifTitle")}</span>
                   <span className="text-[10px] bg-greenbg text-greenbrand px-1.5 py-0.5 rounded font-bold">
@@ -751,7 +733,7 @@ export default function DashboardPage() {
           </div>
 
           <div className="flex items-center gap-2 pl-2 border-l rtl:border-l-0 rtl:border-r rtl:pl-0 rtl:pr-2 border-line">
-            <div className="w-8 h-8 rounded-full bg-greenbrand text-white flex items-center justify-center font-bold text-xs shadow-sm">
+            <div className="workspace-company-initials w-8 h-8 rounded-full bg-greenbrand text-white flex items-center justify-center font-bold text-xs shadow-sm">
               {companyInitials}
             </div>
             <div className="hidden lg:block text-left rtl:text-right">
@@ -764,9 +746,11 @@ export default function DashboardPage() {
                 clearAuth();
                 window.location.href = "/";
               }}
-              className="text-[11px] font-semibold text-muted hover:text-redbrand transition-colors ms-2"
+              className="workspace-logout text-[11px] font-semibold text-muted hover:text-redbrand transition-colors ms-2"
+              aria-label={t("logout")}
             >
-              {t("logout")}
+              <span className="workspace-logout-label">{t("logout")}</span>
+              <span className="workspace-logout-icon" aria-hidden="true">{lang === "ar" ? "↩" : "↪"}</span>
             </button>
           </div>
         </div>
@@ -777,7 +761,7 @@ export default function DashboardPage() {
   // ---------------------------------------------------------- tabs
   const tabsEl = (
     <nav className="bg-white border-b border-line px-4 lg:px-8">
-      <div className="max-w-[1400px] mx-auto flex items-center gap-1 sm:gap-6 overflow-x-auto no-scrollbar py-1">
+      <div className="workspace-tabs max-w-[1400px] mx-auto flex items-center gap-1 sm:gap-6 py-1">
         {(
           [
             ["feed", t("tabFeed")],
@@ -811,7 +795,7 @@ export default function DashboardPage() {
       <h1>{lang === "ar" ? "فرص الترشّح" : "Opportunités à arbitrer"}</h1>
       <div className="queue-modes" aria-label={lang === "ar" ? "تصفية حسب القرار" : "Filtrer par décision"}>
         {([["all",lang==="ar"?"الكل":"Toutes",opps.length],["go",lang==="ar"?"للتحضير":"À préparer",stats.go],
-          ["study",lang==="ar"?"للدراسة":"À étudier",stats.study],["nogo",lang==="ar"?"غير مناسبة":"NO-GO",opps.filter(o=>o.verdict==="nogo").length]] as const).map(([key,label,count]) =>
+          ["study",verdictLabels[lang].study,stats.study],["nogo",verdictLabels[lang].nogo,opps.filter(o=>o.verdict==="nogo").length]] as const).map(([key,label,count]) =>
           <button key={key} type="button" aria-pressed={verdict===key} onClick={()=>setVerdict(key)}>{label} <b>{count}</b></button>)}
       </div>
     </section>
@@ -831,7 +815,7 @@ export default function DashboardPage() {
               type="text"
               value={kw}
               onChange={(e) => setKw(e.target.value)}
-              placeholder={t("filterKeyword")}
+              aria-label={t("searchPlaceholder")} placeholder={t("searchPlaceholder")}
               className="w-full bg-paper/50 border border-line rounded-md px-3 py-2 text-xs text-ink placeholder-muted focus:bg-white focus:border-greenbrand focus:ring-1 focus:ring-greenbrand transition-all"
             />
           </div>
@@ -880,12 +864,12 @@ export default function DashboardPage() {
             </button>
           </div>
         </div>
-        <div className="flex items-center justify-between pt-2 border-t border-line/60 text-xs text-muted">
+        <div className="workspace-filter-summary flex items-center justify-between pt-2 border-t border-line/60 text-xs text-muted">
           <div>
             <span className="font-bold text-ink">{filtered.length}</span> {t("oppsFound")}
           </div>
           <div className="flex items-center gap-2">
-            <span>{t("sortBy")}</span>
+            <span className="workspace-sort-label">{t("sortBy")}</span>
             <select
               aria-label={t("sortBy")} value={sort}
               onChange={(e) => setSort(e.target.value)}
@@ -1197,15 +1181,16 @@ export default function DashboardPage() {
 
       <main className="workspace-main mx-auto px-4 lg:px-8 py-6 space-y-6">
         {apiError && (
-          <div className="rounded border border-redbrand bg-red-50 px-4 py-3 text-xs text-redbrand">
-            {lang === "fr"
-              ? `Données indisponibles : ${apiError}. Vérifiez que l'API est démarrée.`
-              : `البيانات غير متوفرة: ${apiError}. تحقق من تشغيل الواجهة الخلفية.`}
-          </div>
+          <section role="alert" className="rounded-lg border border-line bg-white p-5">
+            <p>{lang === "fr" ? "Les opportunités sont temporairement indisponibles." : "الفرص غير متاحة مؤقتًا."}</p>
+            <button type="button" className="review-secondary mt-3" onClick={() => window.location.reload()}>
+              {lang === "fr" ? "Réessayer" : "إعادة المحاولة"}
+            </button>
+          </section>
         )}
-        {loading && (
-          <div className="text-xs text-muted">
-            {lang === "fr" ? "Chargement des données réelles…" : "جارٍ تحميل البيانات الحقيقية…"}
+        {loading && !apiError && (
+          <div role="status" aria-label={lang === "fr" ? "Chargement des opportunités" : "جارٍ تحميل الفرص"} className="space-y-4">
+            {[1, 2, 3].map(n => <div className="dashboard-skeleton" aria-hidden="true" key={n}><span/><span/><span/></div>)}
           </div>
         )}
         {initStatus === "error" && (
@@ -1215,7 +1200,7 @@ export default function DashboardPage() {
               : "تعذّر إتمام التحليل الأول. تواصل مع Sou9na لإعادة تشغيله."}
           </div>
         )}
-        {tab === "feed" && initStatus === "ready" && (
+        {tab === "feed" && !loading && !apiError && initStatus === "ready" && (
           <>
             {kpisEl}
             {feedEl}
@@ -1232,7 +1217,6 @@ export default function DashboardPage() {
 
       {drawerEl}
 
-      {companyId && <ChatPanel lang={lang} companyId={companyId} />}
 
       {toast && (
         <div className="fixed bottom-5 right-5 z-[80] bg-ink text-white px-4 py-3 rounded-md shadow-xl text-xs max-w-sm">

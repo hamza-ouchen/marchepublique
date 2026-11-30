@@ -61,6 +61,41 @@ _PIECE_TYPES = {".pdf": "application/pdf",
                 ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}
 
 
+def _piece_media_type(data: bytes, extension: str) -> str | None:
+    if extension == ".pdf" and data.lstrip().startswith(b"%PDF-"):
+        return _PIECE_TYPES[extension]
+    if extension in {".docx", ".xlsx"}:
+        main = "word/document.xml" if extension == ".docx" else "xl/workbook.xml"
+        with ZipFile(BytesIO(data)) as office:
+            if main in office.namelist() and "[Content_Types].xml" in office.namelist():
+                return _PIECE_TYPES[extension]
+    return None
+
+
+def load_dce_piece(reference, source_url, filename):
+    """Fetch the exact original from storage before requesting the full ZIP."""
+    extension = PurePosixPath(filename).suffix.lower()
+    if extension not in _PIECE_TYPES:
+        raise HTTPException(404, "Format de pièce indisponible en aperçu. Consultez le dossier ZIP.")
+    originals = db_cps.query("""
+        SELECT DISTINCT storage_bucket, storage_path, sha256 FROM tender_documents
+        WHERE reference = %s AND filename = %s AND NULLIF(btrim(storage_path), '') IS NOT NULL
+          AND storage_bucket IN ('tender-originaux', 'cps-originaux', 'cps_documents')
+        LIMIT 2
+    """, (reference, filename))
+    if len(originals) == 1:
+        original = originals[0]
+        try:
+            data = download_bytes(original["storage_bucket"], original["storage_path"], limit=_MAX_ZIP)
+            digest = original["sha256"]
+            if not digest or sha256(data).hexdigest() == digest:
+                if media_type := _piece_media_type(data, extension):
+                    return data, media_type
+        except (requests.RequestException, RuntimeError, BadZipFile, ValueError):
+            pass
+    return piece_from_dce(load_dce_zip(reference, source_url), filename)
+
+
 def piece_from_dce(content: bytes, filename: str) -> tuple[bytes, str]:
     """Return a uniquely identified supported original from the authorized archive."""
     extension = PurePosixPath(filename).suffix.lower()
@@ -74,13 +109,8 @@ def piece_from_dce(content: bytes, filename: str) -> tuple[bytes, str]:
                         members.append(entry)
                 if len(members) == 1 and members[0].file_size <= _MAX_ZIP:
                     data = archive.read(members[0])
-                    if extension == ".pdf" and data.lstrip().startswith(b"%PDF-"):
-                        return data, _PIECE_TYPES[extension]
-                    if extension in {".docx", ".xlsx"}:
-                        main = "word/document.xml" if extension == ".docx" else "xl/workbook.xml"
-                        with ZipFile(BytesIO(data)) as office:
-                            if main in office.namelist() and "[Content_Types].xml" in office.namelist():
-                                return data, _PIECE_TYPES[extension]
+                    if media_type := _piece_media_type(data, extension):
+                        return data, media_type
         except (BadZipFile, RuntimeError, ValueError):
             pass
     raise HTTPException(404, "Pièce individuelle indisponible. Consultez le dossier ZIP.")

@@ -26,7 +26,7 @@ from canaux_locaux import trace  # noqa: E402
 from bid_decision import build_bid_actions, format_mad, historical_reason, lot_risks, review_focus
 from lot_finance import guarantee_financial_status, guarantee_summary, lot_financial_status
 from opportunity_actions import build_actions
-from opportunity_archive import load_dce_zip, piece_from_dce
+from opportunity_archive import load_dce_piece, load_dce_zip
 from opportunity_title import display_title, short_title
 from inspecteur.tender_lots import is_multi_lot, repair_stored_guarantee
 
@@ -259,7 +259,12 @@ def _opportunite(row: dict[str, Any], company: dict[str, Any] | None = None) -> 
             qualifications = (item.get("factors") or {}).get("qualification_check") or {}
             qualifications_source = next((q["source"] for q in qualifications.get("sources", [])
                                           if q.get("source", {}).get("filename")), None)
-            item = {**item, "verdict": _VERDICT[decision["verdict"]], "decision_reason": decision["reason"],
+            lot_verdict = _VERDICT[decision["verdict"]]
+            reason = decision["reason"]
+            if lot_verdict == "go" and qualifications.get("status") != "covered":
+                lot_verdict = "study"
+                reason = "Les qualifications exigées et leurs justificatifs restent à établir pour ce lot."
+            item = {**item, "verdict": lot_verdict, "decision_reason": reason,
                     "qualification_source": qualifications_source,
                     "confidence": decision["confidence"],
                     "evidence_gaps": item.get("factors", {}).get("confiance_detail", {}).get("missing", [])}
@@ -300,8 +305,11 @@ def _opportunite(row: dict[str, Any], company: dict[str, Any] | None = None) -> 
     finances = lot_financial_status({"estimate_mad": estimate if estimate_known else None, "guarantee_mad": guarantee}, profile)
     factors = per_lot.get("factors") or composantes
     qualification = (factors.get("qualification_check") or {}).get("status")
-    if qualification is None and controles.get("qualifications") == "inconnu":
-        qualification = "document_unknown"
+    if qualification is None and not multi_lot:
+        qualification = {"ok": "covered", "risque": "missing"}.get(controles.get("qualifications"), "document_unknown")
+    if not multi_lot and verdict == "go" and qualification != "covered":
+        verdict = "study"
+        decision_reason = "Les qualifications exigées et leurs justificatifs restent à établir."
     gaps = (factors.get("confiance_detail") or {}).get("missing") or []
     focus = review_focus(verdict, finances["budget_status"], finances["guarantee_status"], qualification, gaps,
                          pending=lot_analysis_pending, order=row.get("offer_type") == "bon_de_commande")
@@ -310,7 +318,8 @@ def _opportunite(row: dict[str, Any], company: dict[str, Any] | None = None) -> 
                        if lot_analysis_pending else stored_reason or historical_reason(
                            focus, estimate, guarantee, finances["budget_status"], finances["guarantee_status"]))
     reference_officielle = row.get("reference_officielle") or reference
-    title = display_title(row.get("objet") or reference_officielle)
+    official_title = row.get("objet") or reference_officielle
+    title = display_title(official_title)
     if multi_lot:
         title = re.split(r"\s*(?::\s*-?\s*|\s+-\s+)Lot n°\s*\d+", title, maxsplit=1, flags=re.I)[0].rstrip()
     opportunity_type = {
@@ -321,6 +330,7 @@ def _opportunite(row: dict[str, Any], company: dict[str, Any] | None = None) -> 
         "id": reference,
         "source_ref": reference_officielle,
         "title": {"fr": title, "ar": title},
+        "official_title": official_title,
         "card_title": short_title(title),
         "buyer": {"fr": row.get("organisme") or "", "ar": row.get("organisme") or ""},
         "city": row.get("region") or "",
@@ -336,6 +346,9 @@ def _opportunite(row: dict[str, Any], company: dict[str, Any] | None = None) -> 
         "budget_status": finances["budget_status"],
         "review": {"focus": focus, "budget_min": _nombre(profile.get("budget_min")),
                    "budget_max": _nombre(profile.get("budget_max")), "guarantee_limit": _nombre(profile.get("max_guarantee")),
+                   "budget_status": finances["budget_status"], "guarantee_status": finances["guarantee_status"],
+                   "qualification_status": qualification,
+                   "calculated_at": calculated_at.isoformat() if (calculated_at := _horodatage(row.get("calcule_le"))) else None,
                    "historical": not stored_reason and not lot_analysis_pending},
         "match_score": best["match_score"] if best else None if multi_lot else row["match_total"],
         "multi_lot": multi_lot,
@@ -371,7 +384,7 @@ def _opportunite(row: dict[str, Any], company: dict[str, Any] | None = None) -> 
 
 @routeur.get("/dashboard")
 def dashboard(company_id: str | None = None, date: str | None = None,
-              limit: int = Query(100, ge=1, le=500),
+              limit: int | None = Query(None, ge=1, le=500),
               scope: str | None = Depends(_company_scope)) -> dict[str, Any]:
     company_id = _require_company(company_id, scope)
     digest_date = date or _jour()
@@ -395,7 +408,7 @@ def dashboard(company_id: str | None = None, date: str | None = None,
               AND (%s::date IS NULL OR (calcule_le AT TIME ZONE 'Africa/Casablanca')::date = %s::date)
             ORDER BY reference, calcule_le DESC
         )
-        SELECT s.reference, s.match_total, s.composantes, s.points_perdus,
+        SELECT s.reference, s.match_total, s.composantes, s.points_perdus, s.calcule_le,
                v.verdict, v.controles, v.justifications, v.risques_a_verifier,
                t.objet, t.organisme, t.secteur, t.region, t.montant_mad,
                t.caution_mad, t.date_remise, t.heure_remise, t.date_publication, t.heure_publication, t.source_url,
@@ -448,11 +461,12 @@ def dashboard(company_id: str | None = None, date: str | None = None,
                 for key, label in (("go", "GO"), ("a_etudier", "A_ETUDIER"), ("no_go", "NO_GO"))
             },
         }
+    opportunities = [_opportunite(row, entreprise[0]) for row in rows]
     stats = {
         "total": len(rows),
-        "go": sum(1 for r in rows if r.get("verdict") == "GO"),
-        "a_etudier": sum(1 for r in rows if r.get("verdict") == "A_ETUDIER"),
-        "no_go": sum(1 for r in rows if r.get("verdict") == "NO_GO"),
+        "go": sum(1 for offer in opportunities if offer["verdict"] == "go"),
+        "a_etudier": sum(1 for offer in opportunities if offer["verdict"] == "study"),
+        "no_go": sum(1 for offer in opportunities if offer["verdict"] == "nogo"),
         "dossiers_suivis": sum(1 for r in rows if r.get("statut_dossier")),
         "init_status": entreprise[0].get("init_status") or "ready",
         "init_started_at": str(entreprise[0].get("init_started_at") or "") or None,
@@ -474,7 +488,7 @@ def dashboard(company_id: str | None = None, date: str | None = None,
         "init_status": stats["init_status"],
         "init_error": entreprise[0].get("init_error"),
         "stats": stats,
-        "opportunities": [_opportunite(r, entreprise[0]) for r in rows[:limit]],
+        "opportunities": opportunities[:limit],
         "digest": digest,
         "digest_status": digests[0].get("statut_envoi") if digests else None,
     }
@@ -517,12 +531,12 @@ def opportunity_archive(reference: str = Query(min_length=1, max_length=512),
     )
     if not rows:
         raise HTTPException(404, "Dossier indisponible")
-    content = load_dce_zip(reference, rows[0]["source_url"])
     if filename:
-        data, media_type = piece_from_dce(content, filename)
+        data, media_type = load_dce_piece(reference, rows[0]["source_url"], filename)
         return Response(data, media_type=media_type, headers={"Cache-Control": "private, no-store",
                         "Content-Disposition": "inline" if media_type == "application/pdf" else "attachment",
                         "X-Content-Type-Options": "nosniff"})
+    content = load_dce_zip(reference, rows[0]["source_url"])
     name = re.sub(r"[^a-zA-Z0-9_-]+", "-", reference).strip("-")[:100] or "consultation"
     return Response(content, media_type="application/zip", headers={
         "Content-Disposition": f'attachment; filename="dce-{name}.zip"',
@@ -688,7 +702,8 @@ def _pdf_report(detail: dict[str, Any]) -> bytes:
         nonlocal y
         Police = "Helvetica-Bold" if gras else "Helvetica"
         couleur = couleur or encre
-        for ligne in simpleSplit(str(texte or ""), Police, taille, largeur - 90):
+        texte = str(texte or "").replace("\u202f", " ").replace("\u00a0", " ")
+        for ligne in simpleSplit(texte, Police, taille, largeur - 90):
             if y < 60:
                 pdf.showPage()
                 y = 800
@@ -721,9 +736,9 @@ def _pdf_report(detail: dict[str, Any]) -> bytes:
            9, False, gris, 22)
 
     titre("Synthèse de l’opportunité")
-    ecrire(o["title"]["fr"], 12, True, encre, 17)
+    ecrire(o.get("official_title") or o["title"]["fr"], 12, True, encre, 17)
     ecrire(f"{o['source_ref']}  |  {o['buyer']['fr']}", 9, False, gris)
-    labels = {"go": "GO", "study": "À étudier", "nogo": "NO-GO"}
+    labels = {"go": "À préparer", "study": "À étudier", "nogo": "À écarter"}
     if o.get("best_lot") is not None:
         ecrire(f"Meilleur match : lot {o['best_lot']} · {o['match_score']}/100 · {labels[o['verdict']]}",
                11, True, encre, 18)
@@ -774,7 +789,7 @@ def _pdf_report(detail: dict[str, Any]) -> bytes:
                            vert if filename else gris, lien=piece(filename, source.get("page")) if filename else None)
     else:
         amounts = ("Budget", o["amount"]), ("Caution", o["guarantee"])
-        ecrire("  |  ".join(f"{label} : {amount:,.0f} MAD" if amount is not None
+        ecrire("  |  ".join(f"{label} : {format_mad(amount)}" if amount is not None
                           else f"{label} : à confirmer" for label, amount in amounts), 9, False, gris)
     source = o.get("url")
     if source and source.startswith(("https://", "http://")):

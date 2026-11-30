@@ -1,8 +1,5 @@
 """Documented next steps for the decision to prepare a bid."""
-
-
-def format_mad(value):
-    return f"{value:,.2f}".replace(",", " ").replace(".", ",") + " MAD"
+from currency import format_mad
 
 
 def review_focus(verdict, budget, guarantee, qualification, gaps, *, pending=False, order=False):
@@ -80,6 +77,16 @@ def build_bid_actions(offer, company, requirements):
                 "article": f"Article {source['article']}" if source.get("article") else None}
 
     lots = offer.get("lots") or []
+    if not offer.get("multi_lot"):
+        review = offer.get("review") or {}
+        single = {
+            "estimate_mad": offer.get("amount"), "guarantee_mad": offer.get("guarantee"),
+            "budget_status": review.get("budget_status") or offer.get("budget_status"),
+            "guarantee_status": review.get("guarantee_status") or offer.get("guarantee_status"),
+        }
+        for risk in lot_risks(single, company):
+            title = "Budget cible dépassé" if risk["field"] == "estimate_mad" else "Plafond de caution dépassé"
+            add(title, risk["text"], status="risk")
     delivery_steps = {}
     for lot in lots:
         if lot.get("sector_status") == "outside_sector":

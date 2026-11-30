@@ -15,22 +15,26 @@ _ARTICLE = re.compile(r"^article\s+(\d{1,3})\s*[.:\-–\s]+\s*(\S.*)$", re.I)
 _LOT = re.compile(r"^[\s•▪–-]*lot\s*(?:n[°o.]?\s*)?(\d{1,3})\s*[:.–-]", re.I)
 _ROW = re.compile(r"^(\d{1,4})[ \t]+(.+?)[ \t]+(\d+(?:[,.]\d+)?)(?:[ \t]+-+)?$")
 _HEADING = re.compile(r"^article\s+designation\s+quantite\b")
-_LOT_FILE = re.compile(r"(?:^|[_ .–-])lot[_ .–-]+(?:n[°o.]?[_ .–-]*)?(\d{1,3})(?=\D|$)", re.I)
-_ELIGIBILITY = re.compile(r"conditions? requises? (?:des|pour les) concurrents|qualifications?|classification|agrement")
+_LOT_FILE = re.compile(r"(?:^|[_ .–-])lot[_ .–-]*(?:n[°o.]?[_ .–-]*)?(\d{1,3})(?=\D|$)", re.I)
+_QUALIFICATION_LOT = re.compile(
+    r"^[\s•▪–-]*(?:pour\s+le\s+)?lot\s*(?:n[°ºo.]?\s*)?(\d{1,3})\s*(?:[:.–-]|$)", re.I
+)
+_ELIGIBILITY = re.compile(r"conditions? requises? (?:des|pour les) concurrents|qualifications?|classification|agrement|certifications? exige")
 _SUBMISSION = re.compile(r"pieces justificatives a fournir|(?:presentation|contenu|composition) des dossiers? des concurrents")
 _TECH_DOCUMENTATION = re.compile(r"(?:depot|presentation).{0,45}documentation technique")
 _TECH_SPECS = re.compile(r"prescriptions techniques|specifications techniques")
 _SPECS_END = re.compile(r"^page\s+\d+\s*(?:et\s+)?derniere\b|^(?:annexe|bordereau des prix|signe par)\b")
 _QUALIFICATION_CODE = re.compile(
     r"\b(?:iso(?:\s*/\s*iec)?\s*\d{4,5}(?::\d{4})?|"
-    r"(?:qualification|agrement)\s+(?:n[°o.]?\s*)?([a-z]{1,4}(?:[.-]?\d+)+))\b", re.I
+    r"(?:qualification|agrement)\s*(?:n[°o.]?\s*)?[: ]\s*([a-z]{1,4}(?:[.-]?\d+)+))\b", re.I
 )
 _NO_QUALIFICATION = re.compile(
     r"\b(?:aucun(?:e)? (?:qualification|classification|agrement)(?: (?:particuliere?|specifique))? "
     r"(?:n'est |n.est )?(?:exigee?|requis(?:e)?)|(?:qualification|agrement)\s*:\s*(?:neant|sans objet))\b"
 )
 _TECHNICAL_CONDITION = re.compile(r"\b(?:certificat(?:ion)?|classification|agrement|qualification|references?\s+(?:de |similaires)|experience|attestations?\s+de\s+reference|capacites?\s+techniques?)\b")
-_MANDATORY = re.compile(r"\b(?:doit|doivent|exige[es]*|requis[es]*|obligatoire[ s]*|disposer de|titulaire de)\b")
+_MANDATORY = re.compile(r"\b(?:doit|doivent|exige[es]*|requis[es]*|obligatoires?|disposer de|titulaire de|sont tenus?)\b")
+_REQUIRED_HEADING = re.compile(r"\b(?:qualifications?|agrements?|certifications?)\s+(?:exige[es]*|requis[es]*|obligatoires?)\b")
 _SUBSECTION = (
     (r"^i\.\s*le premier dossier", "Pièces signées et premier dossier électronique"),
     (r"^a[.)]\s*le dossier administratif", "Pièces administratives demandées"),
@@ -138,7 +142,7 @@ def _qualification_evidence(offer, doc, clause, file_lot, technical=False):
     by_lot = defaultdict(list)
     lot = file_lot
     for page, line in clause.lines:
-        if scope := _LOT.match(line):
+        if scope := _QUALIFICATION_LOT.match(line):
             lot = int(scope[1])
             line = line[scope.end():].strip()
         if line:
@@ -151,7 +155,8 @@ def _qualification_evidence(offer, doc, clause, file_lot, technical=False):
             if _NO_QUALIFICATION.search(statement):
                 continue
             codes = [match[1] or match[0] for match in _QUALIFICATION_CODE.finditer(statement)]
-            if codes and _MANDATORY.search(statement) and not re.search(r"\b(?:ou|equivalent|facultatif|non exige|n.est pas|lots?\s+n?[°o.]?\s*\d)\b", statement):
+            mandatory = _MANDATORY.search(statement) or _REQUIRED_HEADING.search(folded(clause.heading))
+            if codes and mandatory and not re.search(r"\b(?:ou|equivalent|facultatif|non exige|n.est pas|lots?\s+n?[°o.]?\s*\d)\b", statement):
                 keys.extend(code.upper() for code in codes)
                 unresolved |= bool(re.search(r"\b(?:classe|categorie|references?|experience)\b", statement))
             elif _TECHNICAL_CONDITION.search(statement) and (not technical or _MANDATORY.search(statement)):

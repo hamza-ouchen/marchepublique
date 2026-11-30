@@ -36,6 +36,8 @@ import db_cps  # noqa: E402
 from portal_documents_worker import apply_fields  # noqa: E402
 
 DPI = int(os.environ.get("SOU9NA_OCR_DPI", "100"))
+# Plafonné à 2 : au-delà, Tesseract + les images page épuisent la RAM (4 Go).
+WORKERS = max(1, min(2, int(os.environ.get("SOU9NA_OCR_WORKERS", "1"))))
 TESSERACT_CMD = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 _STATE_LOCK = threading.Lock()
 _PRIORITY = "--all" not in sys.argv
@@ -129,12 +131,12 @@ def main() -> None:
             continue
         targets[digest] = row
     print(json.dumps({"event": "start", "mode": "priority" if _PRIORITY else "all",
-                      "targets": len(targets), "dpi": DPI}), flush=True)
+                      "targets": len(targets), "dpi": DPI, "workers": WORKERS}), flush=True)
     if not targets:
         return
 
     touched: set[str] = set()
-    with ThreadPoolExecutor(max_workers=1) as pool:
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         for zip_path in sorted(DOWNLOAD_DIR.glob("*.zip")):
             work = []
             for name, pdf in iter_zip_pdfs(zip_path):

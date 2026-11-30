@@ -16,8 +16,8 @@ def test_pilot_decisions_keep_guarantee_and_budget_independent():
     ]
     actions = build_bid_actions({"source_ref": "15FSJESAC/2026", "lots": lots}, company, [])
     assert not any(a["status"] == "decision" for a in actions)
-    assert any(a["status"] == "risk" and "1 600,00 MAD" in a["action"] for a in actions)
-    assert any(a["status"] == "risk" and "119 532,00 MAD" in a["action"] for a in actions)
+    assert any(a["status"] == "risk" and "1 600 MAD" in " ".join(a["action"].split()) for a in actions)
+    assert any(a["status"] == "risk" and "119 532 MAD" in " ".join(a["action"].split()) for a in actions)
 
 
 def test_zero_capacity_is_distinct_from_unknown_and_exempt():

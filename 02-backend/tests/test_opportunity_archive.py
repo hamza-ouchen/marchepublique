@@ -1,4 +1,5 @@
 from io import BytesIO
+from hashlib import sha256
 from zipfile import ZipFile
 
 import pytest
@@ -66,3 +67,21 @@ def test_cited_word_source_keeps_its_original_format():
     assert data == word.getvalue() and mime.endswith("wordprocessingml.document")
     with pytest.raises(HTTPException):
         opportunity_archive.piece_from_dce(package.getvalue(), "invalid.docx")
+
+
+def test_stored_original_bypasses_zip_and_a_hash_mismatch_falls_back(monkeypatch):
+    data = b"%PDF-1.7 archived regulation"
+    record = {"storage_bucket": "tender-originaux", "storage_path": "original/RC.pdf",
+              "sha256": sha256(data).hexdigest()}
+    monkeypatch.setattr(opportunity_archive.db_cps, "query", lambda _, params: [record] if params == ("REF", "RC.pdf") else [])
+    monkeypatch.setattr(opportunity_archive, "download_bytes", lambda *args, **kwargs: data)
+    calls = []
+    package = BytesIO()
+    with ZipFile(package, "w") as archive:
+        archive.writestr("RC.pdf", b"%PDF-1.7 zip fallback")
+    monkeypatch.setattr(opportunity_archive, "load_dce_zip", lambda *args: calls.append(args) or package.getvalue())
+    assert opportunity_archive.load_dce_piece("REF", None, "RC.pdf") == (data, "application/pdf")
+    assert calls == []
+    record["sha256"] = "unexpected digest"
+    assert opportunity_archive.load_dce_piece("REF", None, "RC.pdf")[0] == b"%PDF-1.7 zip fallback"
+    assert calls == [("REF", None)]

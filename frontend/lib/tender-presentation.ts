@@ -1,9 +1,6 @@
 import type { Lang, Opportunity } from "./types";
 
-export const verdictLabels = {
-  fr: { go: "GO", study: "À étudier", nogo: "NO-GO", pending: "À confirmer" },
-  ar: { go: "يمكن التحضير", study: "قيد الدراسة", nogo: "غير مناسب", pending: "في انتظار التحقق" },
-};
+export { verdictLabels } from "./tender-i18n";
 
 export function opportunityHref(reference: string): string {
   return `/offres?reference=${encodeURIComponent(reference)}`;
@@ -54,13 +51,41 @@ export function formatDeadline(value: string | null | undefined, time: string | 
   return value ? [formatDate(value, lang), time?.slice(0, 5)].filter(Boolean).join(" · ") : "—";
 }
 
-export function formatMoney(value: number | null | undefined, lang: Lang): string {
+export function formatMoney(value: number | null | undefined, _lang?: Lang): string {
   if (value == null || !Number.isFinite(value)) return "—";
-  const amount = new Intl.NumberFormat(lang === "ar" ? "ar-MA" : "fr-FR", {
-    minimumFractionDigits: Number.isInteger(value) ? 0 : 2,
-    maximumFractionDigits: 2,
-  }).format(value);
-  return `${amount}\u00a0MAD`;
+  const [whole, fraction] = value.toFixed(2).split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, "\u202f");
+  const decimals = fraction.replace(/0+$/, "");
+  return grouped + (decimals ? "," + decimals : "") + "\u00a0MAD";
+}
+
+const casablancaClock = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Africa/Casablanca", timeZoneName: "longOffset",
+});
+
+export function deadlineTimestamp(day?: string | null, time?: string | null): number {
+  if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return Infinity;
+  const clock = time && /^\d{2}:\d{2}/.test(time) ? time.slice(0, 5) + ":00" : "23:59:59";
+  const wall = Date.parse(`${day}T${clock}Z`);
+  if (!Number.isFinite(wall)) return Infinity;
+  const offsetAt = (instant: number) => {
+    const zone = casablancaClock.formatToParts(instant).find(p => p.type === "timeZoneName")?.value;
+    const match = zone?.match(/GMT([+-])(\d{2}):(\d{2})/);
+    return match ? (match[1] === "-" ? -1 : 1) * (Number(match[2]) * 60 + Number(match[3])) * 60000 : 0;
+  };
+  return wall - offsetAt(wall - offsetAt(wall));
+}
+
+export function deadlineCountdown(day: string, time: string | null | undefined, lang: Lang, now = Date.now()) {
+  const remaining = deadlineTimestamp(day, time) - now;
+  if (!Number.isFinite(remaining)) return null;
+  if (remaining <= 0) return { tone: "expired", label: lang === "ar" ? "انتهى الأجل" : "Clôturée" };
+  const hours = remaining / 3600000;
+  const days = Math.ceil(hours / 24);
+  const label = hours < 24
+    ? (lang === "ar" ? `أقل من 24 ساعة` : "Moins de 24 h")
+    : (lang === "ar" ? `خلال ${days} أيام` : `Dans ${days} jours`);
+  return { tone: hours < 48 ? "critical" : hours < 168 ? "soon" : "normal", label };
 }
 
 type TenderAmounts = Pick<Opportunity, "multi_lot" | "best_lot" | "lots" | "amount" | "guarantee" | "guarantee_status">;

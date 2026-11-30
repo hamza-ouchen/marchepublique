@@ -76,8 +76,8 @@ async function download(path: string, name: string, method = "GET") {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-async function fetchFile(path: string, method: string) {
-  const response = await fetch(`${BASE_URL}${path}`, { method, headers: authorization() });
+async function fetchFile(path: string, method: string, signal?: AbortSignal) {
+  const response = await fetch(`${BASE_URL}${path}`, { method, headers: authorization(), signal });
   if (!response.ok) {
     if (response.status === 401) handleUnauthorized();
     const body = await response.json().catch(() => null);
@@ -87,8 +87,8 @@ async function fetchFile(path: string, method: string) {
 }
 
 export const api = {
-  sourceFile(reference: string, filename: string) {
-    return fetchFile(`/api/opportunity-archive${params({ reference, filename })}`, "POST");
+  sourceFile(reference: string, filename: string, signal?: AbortSignal) {
+    return fetchFile(`/api/opportunity-archive${params({ reference, filename })}`, "POST", signal);
   },
   profile() {
     return request<CompanyProfile>("/api/profile");

@@ -4,7 +4,7 @@ import { formatMoney, sourceHref, verdictLabels } from "@/lib/tender-presentatio
 const text = {
   fr: {
     title: "Analyse par lot", lot: "Lot", pending: "À confirmer", match: "Match",
-    outside: "Hors secteur", go: "GO", study: "À étudier", nogo: "NO-GO",
+    outside: "Hors secteur",
     verify: "À vérifier", quantities: "quantités", checklist: "pièces à remettre",
     estimate_mad: "Estimation", guarantee_mad: "Caution provisoire", execution: "Exécution",
     above: "Hors budget", below: "En dessous du budget cible",

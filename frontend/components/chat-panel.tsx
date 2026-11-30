@@ -105,11 +105,11 @@ export default function ChatPanel({
   }
 
   return (
-    <div className="fixed bottom-5 right-5 z-[70] flex flex-col items-end gap-3">
+    <div className="concierge-widget" dir={lang === "ar" ? "rtl" : "ltr"}>
       {open && (
         <section
           dir={lang === "ar" ? "rtl" : "ltr"}
-          className="flex h-[min(70vh,620px)] w-[min(92vw,420px)] flex-col overflow-hidden rounded-lg border border-line bg-white shadow-2xl"
+          className="concierge-panel flex h-[min(70dvh,620px)] w-[min(92vw,420px)] flex-col overflow-hidden rounded-lg border border-line bg-white shadow-2xl"
           aria-label={t.title}
         >
           <header className="flex items-center gap-3 border-b border-line bg-ink px-4 py-3 text-white">
@@ -208,11 +208,12 @@ export default function ChatPanel({
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="flex items-center gap-2 rounded-full bg-greenbrand px-4 py-3 text-xs font-bold text-white shadow-xl transition hover:bg-[#18553f]"
+        className="concierge-trigger flex items-center gap-2 rounded-full bg-greenbrand px-4 py-3 text-xs font-bold text-white shadow-xl transition hover:bg-[#18553f]"
         aria-label={open ? t.close : t.open}
+        aria-expanded={open}
       >
-        <span className="text-base">✦</span>
-        {open ? t.close : t.title}
+        <span className="text-base" aria-hidden="true">{open ? "×" : "✦"}</span>
+        <span className="concierge-caption">{open ? t.close : t.title}</span>
       </button>
     </div>
   );

@@ -57,7 +57,18 @@ export type OpportunityLot = {
 };
 
 export type Opportunity = {
-  review?: { focus: ReviewFocus; budget_min: number | null; budget_max: number | null; guarantee_limit: number | null; historical: boolean };
+  official_title?: string;
+  review?: {
+    focus: ReviewFocus;
+    budget_min: number | null;
+    budget_max: number | null;
+    guarantee_limit: number | null;
+    historical: boolean;
+    calculated_at?: string | null;
+    budget_status?: string | null;
+    guarantee_status?: string | null;
+    qualification_status?: string | null;
+  };
   id: string;
   source_ref: string;
   title: Record<Lang, string>;

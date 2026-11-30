@@ -69,6 +69,52 @@ def tender_fixture():
     return tender
 
 
+def test_required_certifications_after_lot_headings_reach_scorer_and_judge():
+    tender = tender_fixture()
+    documents = DOCUMENTS[:2] + [{"filename": "RC.pdf", "extracted_text": """
+Article 5. Certifications exigées
+Lot N°1
+ISO 9001.
+Lot N°2
+ISO 27001.
+Article 6. Pièces justificatives à fournir
+La déclaration sur l’honneur et l’acte d’engagement.
+"""}]
+    tender["_decision_evidence"] = evidence(tender, documents)
+    first, second = score_local.score_lots(tender, PROFILE)
+    assert first["factors"]["qualification_check"]["required"] == ["ISO 9001"]
+    assert second["factors"]["qualification_check"]["required"] == ["ISO 27001"]
+    assert first["factors"]["qualification_check"]["status"] == "covered"
+    assert second["factors"]["qualification_check"]["status"] == "missing"
+    for lot, expected in [(first, "GO"), (second, "NO_GO")]:
+        outcome, _, _, _ = juge.evaluate(
+            tender, PROFILE, {"match_total": lot["match_score"], "composantes": lot["factors"]},
+            tender["_document_summary"], selected_lot=lot,
+        )
+        assert outcome == expected
+
+
+def test_dashboard_default_does_not_clip_open_opportunities(monkeypatch):
+    import dashboard_api
+
+    entries = [{"reference": f"tender-{i}", "match_total": 72} for i in range(123)]
+    outputs = iter([[PROFILE], entries, []])
+    monkeypatch.setattr(dashboard_api, "_jour", lambda: "2026-11-29")
+    monkeypatch.setattr(dashboard_api.db_cps, "query", lambda *args: next(outputs))
+    result = dashboard_api.dashboard(limit=None, scope=PROFILE["company_id"])
+    assert result["stats"]["total"] == len(result["opportunities"]) == 123
+    assert result["stats"]["a_etudier"] == 123
+
+
+def test_saved_go_without_qualification_evidence_is_presented_as_study():
+    row = {"reference": "old-reference", "match_total": 80, "verdict": "GO",
+           "controles": {"qualifications": "inconnu", "_reason": "Profil compatible."}}
+    result = _opportunite(row, PROFILE)
+    assert result["verdict"] == "study"
+    assert result["review"]["qualification_status"] == "document_unknown"
+    assert "restent à établir" in result["decision_reason"]
+
+
 def test_15fsjesac_lots_share_the_same_best_lot_decision_on_read(monkeypatch):
     tender = tender_fixture()
     score = score_local.score(tender, PROFILE)
@@ -108,7 +154,8 @@ def test_historical_single_lot_has_an_actionable_review_without_inventing_a_verd
            "controles": {"qualifications": "inconnu", "_confiance": "moyen"}}
     offer = _opportunite(row, PROFILE)
     assert offer["review"]["historical"] and offer["review"]["focus"] == "qualifications"
-    assert "301 800" in offer["decision_reason"] and "4 000" in offer["decision_reason"]
+    reason = " ".join(offer["decision_reason"].split())
+    assert "301 800" in reason and "4 000" in reason
     assert offer["verdict"] == "study" and offer["match_score"] == 72
     assert _opportunite({**row, "caution_mad": 0}, PROFILE)["guarantee_status"] == "unknown"
     assert _opportunite({**row, "caution_mad": 20000}, PROFILE)["review"]["focus"] == "guarantee_limit"

@@ -3,6 +3,8 @@ from datetime import date
 from html import escape
 from urllib.parse import quote, urlsplit, urlunsplit
 
+from currency import format_mad
+
 _LABELS = {"GO": "À préparer", "A_ETUDIER": "À étudier", "NO_GO": "À écarter"}
 _COLORS = {"GO": "#19604a", "A_ETUDIER": "#885300", "NO_GO": "#a12f28"}
 
@@ -10,7 +12,7 @@ _COLORS = {"GO": "#19604a", "A_ETUDIER": "#885300", "NO_GO": "#a12f28"}
 def _money(value) -> str:
     if value is None:
         return "À confirmer"
-    return f"{value:,.2f}".replace(",", "\u202f").replace(".", ",") + " MAD"
+    return format_mad(value)
 
 
 def _deadline(item: dict) -> str:

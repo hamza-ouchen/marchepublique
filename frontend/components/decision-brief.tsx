@@ -1,4 +1,5 @@
-import { decisionAmounts, formatDeadline, formatMoney, sourceHref, verdictLabels } from "@/lib/tender-presentation";
+import { decisionAmounts, formatDate, formatMoney, sourceHref, verdictLabels } from "@/lib/tender-presentation";
+import { DecisionStatuses, TenderDeadline } from "./decision-status";
 import type { Lang, Opportunity, OpportunityDetail, ReviewFocus } from "@/lib/types";
 
 const tasks: Record<ReviewFocus, Record<Lang, string>> = {
@@ -19,9 +20,11 @@ export function nextTask(o: Opportunity, lang: Lang) {
   return tasks[o.review?.focus ?? (o.verdict === "go" ? "prepare" : o.verdict === "nogo" ? "blocking" : "costing")][lang];
 }
 
-export default function DecisionBrief({ offer: o, lang, analysis }: { offer: Opportunity; lang: Lang; analysis?: OpportunityDetail["analysis"] }) {
+export default function DecisionBrief({ offer: o, lang, analysis, showPenalty = true }: {
+  offer: Opportunity; lang: Lang; analysis?: OpportunityDetail["analysis"]; showPenalty?: boolean;
+}) {
   const ar = lang === "ar";
-  const money = (value: number | null | undefined) => formatMoney(value, lang);
+  const money = (value: number | null | undefined) => <bdi dir="ltr">{formatMoney(value)}</bdi>;
   const { estimate, guarantee, exempt } = decisionAmounts(o);
   const source = analysis?.priority_source;
   const condition = analysis?.actions?.find(item => item.status === "document" && item.title === "Pénalités de retard prévues par le dossier");
@@ -36,21 +39,22 @@ export default function DecisionBrief({ offer: o, lang, analysis }: { offer: Opp
         {score != null && <span className="review-match">{ar ? "المطابقة" : "Match"} <bdi>{score}/100</bdi></span>}</div>
       <h2>{verdictLabels[lang][score == null ? "pending" : o.verdict]}</h2>
       {reason && <p dir="auto">{reason}</p>}
-      <small>{ar ? "الثقة في التحليل" : "Confiance de l’analyse"} · {confidence}{review?.historical && (ar ? " · تقييم سابق" : " · score historique")}</small>
+      <DecisionStatuses offer={o} lang={lang}/>
+      <small>{ar ? "الثقة في التحليل" : "Confiance de l’analyse"} · {confidence}{review?.calculated_at && <> · {ar?"حُسب في":"Calculé le"} {formatDate(review.calculated_at, lang)}</>}</small>
     </section>
     <dl className="review-figures">
       <div><dt>{ar ? "التقدير الرسمي" : "Estimation"}{scope}</dt><dd>{estimate == null ? (ar ? "غير محدّد" : "Non établie") : money(estimate)}</dd>
       {review?.budget_max != null && <small>{ar ? "الحد الأعلى المستهدف" : "Cible maximale"} · {money(review.budget_max)}</small>}</div>
       <div><dt>{ar ? "الضمان المؤقت" : "Caution provisoire"}{scope}</dt><dd>{exempt ? (ar ? "غير مطلوب" : "Non exigée") : guarantee == null ? (ar ? "غير محدّد" : "Non établie") : money(guarantee)}</dd>
       {review?.guarantee_limit != null && <small>{ar ? "سقف ضمان الشركة" : "Plafond de garantie"} · {money(review.guarantee_limit)}</small>}</div>
-      <div><dt>{ar ? "آخر أجل للإيداع" : "Clôture du dépôt"}</dt><dd>{formatDeadline(o.deadline, o.deadline_time, lang)}</dd></div>
+      <div><dt>{ar ? "آخر أجل للإيداع" : "Clôture du dépôt"}</dt><dd><TenderDeadline offer={o} lang={lang}/></dd></div>
     </dl>
     <section className="review-next"><span className="review-label">{ar ? "الخطوة التالية" : "Prochaine action"}</span>
       <h3>{nextTask(o,lang)}</h3>
       {source?.filename && <a className="evidence-anchor" href={sourceHref(o.id,source.filename,source.pages)}>
         {[source.filename, source.article, source.pages && (ar ? "ص. " : "p. ") + source.pages].filter(Boolean).join(" · ")} ↗</a>}
     </section>
-    {condition && <details className="clause-detail"><summary>{ar ? "شرط التأخر في التنفيذ" : "Clause en cas de retard"}</summary>
+    {showPenalty && condition && <details className="clause-detail"><summary>{ar ? "شرط التأخر في التنفيذ" : "Clause en cas de retard"}</summary>
       <blockquote dir="auto">{condition.action}</blockquote>
       {condition.source.filename && <a className="evidence-anchor" href={sourceHref(o.id,condition.source.filename,condition.source.pages)}>
         {[condition.source.filename,condition.source.article,condition.source.pages && "p. "+condition.source.pages].filter(Boolean).join(" · ")} ↗</a>}

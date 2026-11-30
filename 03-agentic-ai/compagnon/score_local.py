@@ -167,11 +167,17 @@ def load_tenders(cur, collect_date: str, all_open: bool = False, reference: str 
         refs = keys[start:start + 35]
         documents = {ref: [] for ref in refs}
         cur.execute("""
-            SELECT reference, id, filename, doc_type, extracted_text FROM tender_documents
-            WHERE reference = ANY(%s) AND (
-                statut IN ('extracted', 'ready') OR doc_type = 'ADDITIF'
-                OR filename ~* '(additif|rectificatif)'
-            ) ORDER BY id
+            SELECT d.reference, d.id, d.filename, d.doc_type,
+                   COALESCE(NULLIF(btrim(d.extracted_text), ''), (
+                       SELECT string_agg(concat_ws(E'\\n', s.titre, s.texte), E'\\n' ORDER BY s.id)
+                       FROM cps_sections s WHERE s.document_id = d.id
+                   ))
+            FROM tender_documents d
+            WHERE d.reference = ANY(%s) AND (
+                d.statut IN ('extracted', 'ready') OR d.doc_type = 'ADDITIF'
+                OR d.filename ~* '(additif|rectificatif)'
+                OR EXISTS (SELECT 1 FROM cps_sections s WHERE s.document_id = d.id)
+            ) ORDER BY d.id
         """, (refs,))
         for reference, document_id, filename, doc_type, text in cur.fetchall():
             documents[reference].append({"id": document_id, "filename": filename, "doc_type": doc_type,
@@ -238,7 +244,7 @@ def _confidence(tender: dict) -> tuple[str, dict]:
     return "faible", {"reason": "donnees_manquantes", "signals": sorted(map(str, signaux)), "missing": missing}
 
 
-VERSION = "2.6.0-local"
+VERSION = "2.7.0-local"
 
 
 def _known_guarantee(tender):
@@ -266,6 +272,8 @@ def _qualification_points(company, requirements, complete):
     expected = {code(value): value for value in requirements}
     missing = [expected[key] for key in sorted(expected.keys() - declared)]
     if not complete:
+        if declared and missing:
+            return 0, "missing", missing
         return 0, "document_unknown", []
     if not expected or not missing:
         return 15, "covered", []

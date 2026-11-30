@@ -30,9 +30,9 @@ const T: Record<Lang, Record<string, string>> = {
     outOfBudget: "Hors budget",
     match: "Match",
     lot: "Lot",
-    verdictGo: "GO",
+    verdictGo: "À préparer",
     verdictStudy: "À étudier",
-    verdictNogo: "NO-GO",
+    verdictNogo: "À écarter",
     tabDecision: "Décision",
     tabLots: "Lots",
     tabRequirements: "Exigences",
@@ -52,7 +52,7 @@ const T: Record<Lang, Record<string, string>> = {
     sectionsTitle: "Articles extraits du dossier",
     article: "Extrait",
     actionsTitle: "Actions du dossier",
-    save: "Suivre le dossier",
+    save: "Suivre",
     saved: "Dossier suivi",
     zipButton: "Télécharger le dossier ZIP",
     pdfButton: "Télécharger le rapport PDF",
@@ -345,10 +345,9 @@ export default function OfferDetailPage() {
 
       <main className="mx-auto max-w-[1300px] px-4 pb-16 pt-6 sm:px-8">
         <header className="dossier-heading">
-          <div className="dossier-meta"><bdi>{o.source_ref}</bdi><span>{formatRegion(o.city)}</span></div>
-          <h1>{o.card_title || o.title[lang]}</h1>
+          <div className="dossier-meta"><bdi dir="ltr">{o.source_ref}</bdi><bdi dir="ltr">{formatRegion(o.city)}</bdi></div>
+          <h1 dir="auto">{o.official_title || o.title[lang]}</h1>
           <p>{o.buyer[lang] || o.buyer.fr}</p>
-          {o.card_title && o.card_title !== o.title[lang] && <details><summary>{lang==="ar"?"الموضوع الرسمي الكامل":"Objet officiel complet"}</summary><p dir="auto">{o.title[lang]}</p></details>}
         </header>
 
         <nav aria-label={t("tabAnalysis")} className="premium-tabs mb-7 mt-4 flex flex-wrap gap-x-6 gap-y-1 border-b border-line">

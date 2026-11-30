@@ -98,6 +98,8 @@ def evaluate(tender, entreprise, sc, preuve, selected_lot=None):
     caution = selected_lot.get("guarantee_mad") if selected_lot else _nombre(tender.get("caution_mad"))
     if factors.get("guarantee_status") == "not_required":
         caution = 0
+    elif caution == 0 and not selected_lot and _dict(tender.get("extraction")).get("guarantee_not_required") is not True:
+        caution = None
     target = entreprise.get("budget_max")
     capacite = _nombre(target if target is not None else entreprise.get("capacite_mad"))
     plafond = entreprise.get("max_guarantee")
