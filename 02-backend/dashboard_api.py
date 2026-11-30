@@ -374,7 +374,7 @@ def dashboard(company_id: str | None = None, date: str | None = None,
               limit: int = Query(100, ge=1, le=500),
               scope: str | None = Depends(_company_scope)) -> dict[str, Any]:
     company_id = _require_company(company_id, scope)
-    date = date or _jour()
+    digest_date = date or _jour()
     entreprise = db_cps.query(
         "SELECT p.company_id, p.nom, p.secteur, p.region, p.email, p.canaux_optin, "
         "       p.init_status, p.init_started_at, p.init_error, p.qualifications, "
@@ -387,21 +387,28 @@ def dashboard(company_id: str | None = None, date: str | None = None,
 
     rows = db_cps.query(
         """
+        WITH latest_scores AS (
+            SELECT DISTINCT ON (reference)
+                   company_id, reference, match_total, composantes, points_perdus, calcule_le
+            FROM scores
+            WHERE company_id = %s
+              AND (%s::date IS NULL OR (calcule_le AT TIME ZONE 'Africa/Casablanca')::date = %s::date)
+            ORDER BY reference, calcule_le DESC
+        )
         SELECT s.reference, s.match_total, s.composantes, s.points_perdus,
                v.verdict, v.controles, v.justifications, v.risques_a_verifier,
                t.objet, t.organisme, t.secteur, t.region, t.montant_mad,
                t.caution_mad, t.date_remise, t.heure_remise, t.date_publication, t.heure_publication, t.source_url,
                t.reference_officielle, t.offer_type, t.lots AS declared_lots, t.lot_details,
                t.cree_le, f.statut_dossier, f.note
-        FROM scores s
+        FROM latest_scores s
         LEFT JOIN verdicts v
           ON v.company_id = s.company_id AND v.reference = s.reference
          AND v.rendu_le >= s.calcule_le
         JOIN tenders t ON t.reference = s.reference
         LEFT JOIN favoris f
           ON f.company_id = s.company_id AND f.reference = s.reference
-        WHERE s.company_id = %s AND (s.calcule_le AT TIME ZONE 'Africa/Casablanca')::date = %s
-          AND t.statut = 'ouvert'
+        WHERE t.statut = 'ouvert'
           AND t.date_remise >= (now() AT TIME ZONE 'Africa/Casablanca')::date
           AND (t.heure_remise IS NULL OR t.date_remise + t.heure_remise > now() AT TIME ZONE 'Africa/Casablanca')
           AND EXISTS (
@@ -421,12 +428,12 @@ def dashboard(company_id: str | None = None, date: str | None = None,
           )
         ORDER BY CASE v.verdict WHEN 'GO' THEN 0 WHEN 'NO_GO' THEN 2 ELSE 1 END, s.match_total DESC
         """,
-        (company_id, date),
+        (company_id, date, date),
     )
     digests = db_cps.query(
         "SELECT contenu_fr, statut_envoi FROM digests "
         "WHERE company_id = %s AND jour = %s ORDER BY jour DESC LIMIT 1",
-        (company_id, date),
+        (company_id, digest_date),
     )
     digest = _objet(digests[0].get("contenu_fr"), {}) if digests else {}
     if isinstance(digest, dict) and isinstance(digest.get("top_matchs"), list):
@@ -452,7 +459,7 @@ def dashboard(company_id: str | None = None, date: str | None = None,
     }
     profile = entreprise[0]
     return {
-        "date": date,
+        "date": digest_date,
         "company": entreprise[0],
         "profile": {
             "name": profile.get("nom"),
