@@ -17,6 +17,7 @@ import api
 import bidprep_api
 import bidprep_files
 import dashboard_api
+from bidprep_files import xlsx
 from bidprep_rules import today
 
 DSN = os.getenv("SOU9NA_BIDPREP_TEST_DSN")
@@ -44,6 +45,7 @@ def test_isolation_approval_quotes_and_export(monkeypatch):
             conn.execute("INSERT INTO favoris VALUES(%s,%s)",(str(company),reference))
         conn.execute("INSERT INTO tenders(reference,reference_officielle,date_remise,statut,montant_mad) VALUES(%s,%s,%s,'ouvert',3000)",
                      (reference,reference,due))
+        conn.execute("INSERT INTO tender_documents VALUES(%s,'RC.pdf')",(reference,))
         monkeypatch.setenv("SOU9NA_BIDPREP","1")
         monkeypatch.setenv("SOU9NA_BIDPREP_ENCRYPTION_KEY","disposable-only-test-encryption-key")
         monkeypatch.setattr(bidprep_api.db,"connect",lambda:conn)
@@ -88,10 +90,19 @@ def test_isolation_approval_quotes_and_export(monkeypatch):
         room_id=room["room"]["id"]
         route=f"/rooms/{room_id}"
         assert send("GET",route,hb).status_code==404
+        opening={"opening_date":(day+timedelta(days=11)).isoformat(),"filename":"RC.pdf","page":1}
+        assert send("PUT",route+"/opening",hb,json=opening).status_code==404
+        assert check("PUT",route+"/opening",json=opening).json()["room"]["opening_source"]["filename"]=="RC.pdf"
         assert send("POST",route+"/approve").status_code==409
         assert send("POST",route+"/export",headers(a,"bidprep-test-export-1")).status_code==409
         item=room["items"][0]
         line=room["lines"][0]
+        workbook=check("POST","/vault",json={**body,"filename":"bpde.xlsx","content_base64":base64.b64encode(
+            xlsx([["Article","Désignation","Quantité","Unité"],["1","Station scientifique","2","U"]])).decode()}).json()
+        assert send("POST",route+"/pricing/import-xlsx",hb,json={"version_id":workbook["id"],"articles":["1"]}).status_code==404
+        assert check("POST",route+"/pricing/import-xlsx",json={"version_id":workbook["id"],"articles":["1"]}).json()=={"imported":1}
+        imported=check("GET",route).json()["lines"][0]
+        assert imported["source"]["workbook"]["filename"]=="bpde.xlsx"
         assert send("PATCH",route+"/items/"+item["id"],hb,json={"stage":"submission"}).status_code==404
         check("PATCH",route+"/items/"+item["id"],json={"stage":"submission","document_version_id":doc["id"],"confirmation":"reviewed"})
         draft=check("POST",route+"/drafts",json={"item_id":item["id"],"kind":"technical_memo","team":"Équipe QA","equipment":"Équipement QA"}).json()
@@ -137,7 +148,7 @@ def test_isolation_approval_quotes_and_export(monkeypatch):
             result=check("POST",route+"/export",headers(a,"bidprep-test-export-4"))
             with ZipFile(BytesIO(result.content)) as archive:
                 assert {"manifest.json","controle.pdf","financier/bordereau-non-signe.xlsx"}<=set(archive.namelist())
-        from bidprep_alerts import alerts_for_company
+        from bidprep_alerts import alerts_for_company, deliver_company_alerts
         from bidprep_rules import CASABLANCA
         now=datetime.now(CASABLANCA)-timedelta(days=1)
         alerts_for_company(a,now)
@@ -145,12 +156,25 @@ def test_isolation_approval_quotes_and_export(monkeypatch):
         alerts=check("GET","/notifications").json()
         assert sum(n["kind"]=="expiry" for n in alerts)==1
         assert check("GET","/notifications",hb).json()==[]
+        with bidprep_api.tenant(a) as alert_conn:
+            alert_conn.execute("""INSERT INTO bidprep.notification_preferences(company_id,kind,email_enabled)
+                               VALUES(%s,'expiry',true)""", (a,))
+        provider=[]
+        monkeypatch.setattr(bidprep_api.bidprep_channels,"alert_link",
+                            lambda channel:"https://example.invalid/preparation" if channel=="email" else None)
+        monkeypatch.setattr(bidprep_api.bidprep_channels,"send_alert",
+                            lambda *args:provider.append(args) or "qa-alert-receipt")
+        delivery_now=datetime.combine(day,datetime.min.time(),CASABLANCA).replace(hour=12)
+        target={"id":a,"channel_email":True,"email":"alerts@example.invalid"}
+        deliver_company_alerts(target,delivery_now)
+        deliver_company_alerts(target,delivery_now)
+        assert len(provider)==1
         assert send("PUT",f"/notifications/{alerts[0]['id']}/seen",hb).status_code==404
         assert send("POST",route+"/review-scope",hb).status_code==404
         assert send("POST",route+"/approve",hb).status_code==404
         assert send("PUT",route+"/pricing/assumptions",hb,json={}).status_code==404
         assert send("POST",route+"/pricing/preview-xlsx",hb,json={"version_id":doc["id"]}).status_code==404
-        assert send("POST",rroute+"/quotes/preview-xlsx",hb,json={"version_id":doc["id"]}).status_code==404
+        assert send("POST",rroute+"/quotes/preview",hb,json={"version_id":doc["id"]}).status_code==404
         check("PUT","/preferences/expiry",json={"enabled":False})
         assert check("GET","/preferences",hb).json()["expiry"]["enabled"] is True
         check("DELETE",f"/vault/{doc['document_id']}")

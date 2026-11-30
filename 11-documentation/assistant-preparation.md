@@ -26,6 +26,7 @@ Définir `SOU9NA_BIDPREP_CHANNEL_KEY` (32 caractères au minimum) dans l’API, 
 | `SOU9NA_BIDPREP_PACK_MIB` | 40 Mio de pièces par export |
 | `SOU9NA_BIDPREP_RFQS_PER_DAY` | 30 |
 | `SOU9NA_BIDPREP_EXPORTS_PER_DAY` | 30 |
+| `SOU9NA_BIDPREP_WRITES_PER_MINUTE` | 45 |
 | `SOU9NA_BIDPREP_EXPIRY_DAYS` | 30 jours pour l’état du coffre |
 | `SOU9NA_BIDPREP_RETENTION_DAYS` | 0, purge automatique désactivée |
 
@@ -43,12 +44,16 @@ Définir `SOU9NA_BIDPREP_CHANNEL_KEY` (32 caractères au minimum) dans l’API, 
 | Chiffrage | Lignes, TVA, hypothèses et export Excel/PDF |
 | Rappels | Liste, lecture et préférences |
 
-Le worker quotidien utilise le fuseau Africa/Casablanca. L’expiration est inclusive à sa date. Une validité inconnue bloque la préparation jusqu’à clarification. Les envois ont une réservation persistante par destinataire ou par canal et jour. Tracer `rfq_recipients`, `notification_deliveries` et `audit_events` avec le rôle d’exploitation. Un état `dispatching` durable ou `ambiguous` demande une vérification auprès du fournisseur de messagerie avant toute reprise manuelle.
+Le worker quotidien utilise le fuseau Africa/Casablanca. L’expiration est inclusive à sa date. Une validité inconnue bloque la préparation jusqu’à clarification. La date d’ouverture est renseignée par l’entreprise avec la référence de sa pièce officielle. Les envois ont une réservation persistante par destinataire ou par canal et jour. Tracer `rfq_recipients`, `notification_deliveries` et `audit_events` avec le rôle d’exploitation. Un état `dispatching` durable ou `ambiguous` demande une vérification auprès du fournisseur de messagerie avant toute reprise manuelle.
 
 La suppression du coffre enlève les versions et remet la préparation liée en brouillon. La rétention automatique, si activée, ne purge que les versions remplacées et inutilisées. Les sauvegardes, journaux et fournisseurs de messagerie ont leurs politiques propres. Faire valider la durée et les procédures d’accès, rectification et effacement avant lancement. La migration descendante détruit les données du schéma de préparation et doit être précédée d’une sauvegarde.
 
-Le service utilise des blobs PostgreSQL chiffrés et des téléchargements authentifiés. Le passage à un bucket objet privé, l’auto-remplissage des formulaires officiels, l’extraction de lignes de devis PDF/Excel, l’import du BPDE et le classement automatique des enveloppes restent des extensions. Les formulaires officiels identifiés sont signalés à l’utilisateur pour remplissage et dépôt manuel dans le coffre. Le Concierge fournit un lien vers la salle et le décompte de ses blocages, via un chemin déterministe sans traitement LLM ou action d’envoi.
+Le service utilise des blobs PostgreSQL chiffrés et des téléchargements authentifiés. L’import du BPDE accepte les lignes Excel explicitement revues par l’utilisateur. Les devis Excel et les tableaux PDF textuels reconnus affichent des suggestions à reporter. Les devis scannés ou à structure non reconnue passent par la saisie manuelle. Le passage à un bucket objet privé et l’auto-remplissage des formulaires officiels restent à réaliser. Les formulaires officiels identifiés sont signalés à l’utilisateur pour remplissage et dépôt manuel dans le coffre. Le Concierge fournit un lien vers la salle et le décompte de ses blocages, via un chemin déterministe sans traitement LLM ou action d’envoi.
 
 ## Tests locaux
 
 Utiliser un PostgreSQL jetable nommé `bidprep_test` et définir `SOU9NA_BIDPREP_TEST_DSN`. Le test crée ses fixtures avec une transaction annulée, simule le scanner et le canal, et ne charge aucun dossier réel. Pour les tests hors connexion, laisser cette variable absente.
+
+Le test navigateur `frontend/tests/bid-preparation-smoke.cjs` utilise Chromium de Playwright et des réponses synthétiques. Définir `SOU9NA_QA_PLAYWRIGHT` au chemin de son module, éventuellement `SOU9NA_BIDPREP_TEST_URL` à l’URL de prévisualisation, et `SOU9NA_BIDPREP_QA_DIR` au répertoire des captures.
+
+Faire valider par un expert les pièces, la qualification des enveloppes et le régime de traitement des données avant une ouverture client. [Conditions de traitement publiées par la CNDP](https://www.cndp.ma/conditions/)

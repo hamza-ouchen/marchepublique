@@ -18,11 +18,11 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app import db
 import bidprep_channels
-from bidprep_files import DOCX, MAX_FILE, docx, intake, pdf, safe_filename, spreadsheet_rows, xlsx, zip_entries
+from bidprep_files import DOCX, MAX_FILE, bounded_pdf_rows, docx, intake, pdf, safe_filename, spreadsheet_rows, xlsx, zip_entries
 from bidprep_rules import document_status, preparation_audit, price_totals, requirements, schedule, today
 
 class PreparationRoute(APIRoute):
@@ -167,6 +167,13 @@ class OpenRoom(Body):
     lot: int | None = Field(default=None, ge=1, le=999)
 
 
+class OpeningReview(Body):
+    opening_date: date
+    filename: str = Field(min_length=1,max_length=500)
+    page: int | None = Field(default=None,ge=1,le=10000)
+    article: Text | None = None
+
+
 class ItemEdit(Body):
     assignee: Text | None = None
     due_date: date | None = None
@@ -198,6 +205,10 @@ class Assumptions(Body):
 
 class SpreadsheetPreview(Body):
     version_id: UUID
+
+
+class ScheduleImport(SpreadsheetPreview):
+    articles: list[Annotated[str, Field(pattern=r"^[0-9A-Za-z_-]{1,20}$")]] = Field(min_length=1,max_length=250)
 
 
 class Supplier(Body):
@@ -455,6 +466,23 @@ def get_room(room_id: UUID, company=Depends(access)):
         return room_data(conn, company["id"], room_id)
 
 
+@router.put("/rooms/{room_id}/opening")
+def review_opening(room_id: UUID, body: OpeningReview, company=Depends(access)):
+    cid=company["id"]
+    with tenant(cid) as conn:
+        lock_company(conn,cid)
+        room=room_data(conn,cid,room_id)["room"]
+        if room["submission_date"] and body.opening_date<room["submission_date"]:
+            raise HTTPException(422,"L’ouverture ne peut précéder la date de remise.")
+        one(conn,"SELECT 1 FROM public.tender_documents WHERE reference=%s AND filename=%s LIMIT 1",
+            (room["reference"],body.filename))
+        source={"filename":body.filename,"pages":body.page,"article":body.article,"value_source":"company_review"}
+        conn.execute("""UPDATE bidprep.preparation_rooms SET opening_date=%s,opening_source=%s,readiness='draft',updated_at=now()
+                         WHERE company_id=%s AND id=%s""",(body.opening_date,Jsonb(source),cid,room_id))
+        approval(conn,company,"confirm_opening_date",room_id,source)
+        return room_data(conn,cid,room_id)
+
+
 @router.patch("/rooms/{room_id}/items/{item_id}")
 def update_item(room_id: UUID, item_id: UUID, body: ItemEdit, company=Depends(access)):
     cid = company["id"]
@@ -535,6 +563,37 @@ def preview_pricing(room_id: UUID, body: SpreadsheetPreview, company=Depends(acc
     with tenant(company["id"]) as conn:
         room_row(conn,company["id"],room_id)
         return sheet_preview(conn,company["id"],body.version_id,("Article","Désignation","Quantité"))
+
+
+@router.post("/rooms/{room_id}/pricing/import-xlsx")
+def import_prices(room_id: UUID, body: ScheduleImport, company=Depends(access)):
+    cid=company["id"]
+    with tenant(cid) as conn:
+        lock_company(conn,cid)
+        room_row(conn,cid,room_id)
+        data=sheet_preview(conn,cid,body.version_id,("Article","Désignation","Quantité"))
+        articles=set(body.articles)
+        rows=[row for row in data["rows"] if row.get("Article") in articles]
+        if len(rows)!=len(articles) or {row["Article"] for row in rows}!=articles:
+            raise HTTPException(422,"Les articles sélectionnés doivent apparaître une seule fois dans le classeur.")
+        params=[]
+        for row in rows:
+            try:
+                line=PriceLine(number=row["Article"],designation=row.get("Désignation",""),
+                    quantity=(row.get("Quantité") or "").replace(",",".") or None,unit=row.get("Unité") or None)
+            except ValidationError as error:
+                raise HTTPException(422,"Vérifiez la désignation et la quantité des lignes sélectionnées.") from error
+            params.append((cid,room_id,line.number,line.designation,line.quantity,line.unit,
+                           Jsonb({"workbook":data["source"],"article":line.number})))
+        with conn.cursor() as cur:
+            cur.executemany("""INSERT INTO bidprep.price_lines(company_id,room_id,number,designation,quantity,unit,source)
+                VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(company_id,room_id,number) DO UPDATE SET
+                designation=EXCLUDED.designation,quantity=EXCLUDED.quantity,unit=EXCLUDED.unit,
+                unit_price=NULL,unit_cost=NULL,vat=NULL,technical_reviewed=false,
+                source=(bidprep.price_lines.source - 'unit_cost_source' - 'manual_values') || EXCLUDED.source""",params)
+        touch(conn,cid,room_id)
+        audit(conn,cid,"import_price_schedule",room_id)
+        return {"imported":len(params)}
 
 
 @router.post("/rooms/{room_id}/review-scope")
@@ -809,11 +868,16 @@ def read_rfq(rfq_id: UUID, company=Depends(access)):
         return rfq_data(conn,company["id"],rfq_id)
 
 
-@router.post("/rfqs/{rfq_id}/quotes/preview-xlsx")
+@router.post("/rfqs/{rfq_id}/quotes/preview")
 def preview_quotes(rfq_id: UUID, body: SpreadsheetPreview, company=Depends(access)):
     with tenant(company["id"]) as conn:
         rfq_row(conn,company["id"],rfq_id)
-        return sheet_preview(conn,company["id"],body.version_id,("Article","Prix unitaire HT"))
+        version=clean_binary(conn,company["id"],body.version_id,encrypt_key())
+        if not version["filename"].lower().endswith(".pdf"):
+            return sheet_preview(conn,company["id"],body.version_id,("Article","Prix unitaire HT"))
+        rows=bounded_pdf_rows(bytes(version["content"]))
+        audit(conn,company["id"],"preview_pdf_quote",body.version_id)
+        return {"rows":rows,"source":{"filename":version["filename"],"version_id":str(body.version_id)}}
 
 
 @router.post("/rfqs/{rfq_id}/approve")

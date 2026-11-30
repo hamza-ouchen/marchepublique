@@ -2,10 +2,12 @@
 from hashlib import sha256
 from html import escape
 from io import BytesIO
+import json
 from pathlib import Path, PurePosixPath
 import os
 import re
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 from xml.etree import ElementTree
@@ -188,3 +190,60 @@ def spreadsheet_rows(content):
                     yield [cells.get(i,"") for i in range(max(cells)+1)]
     except (BadZipFile, KeyError, ValueError, IndexError, ElementTree.ParseError) as error:
         raise HTTPException(422,"Feuille Excel illisible.") from error
+
+
+def pdf_quote_rows(content):
+    from pypdf import PdfReader
+    from pypdf.errors import PdfReadError
+
+    try:
+        reader=PdfReader(BytesIO(content))
+        if reader.is_encrypted or len(reader.pages)>25:
+            raise HTTPException(422,"Aperçu limité aux devis PDF lisibles de 25 pages.")
+        for page_number,page in enumerate(reader.pages,1):
+            stream=page.get_contents()
+            if stream is not None and len(stream.get_data())>4_000_000:
+                raise HTTPException(422,"Page PDF trop volumineuse.")
+            words=page.extract_text(extraction_mode="layout") or ""
+            columns=None
+            for raw in words.splitlines():
+                entries=re.split(r"\s{2,}",raw.strip())
+                headers=[item.casefold() for item in entries]
+                article=next((i for i,label in enumerate(headers) if label in {"article","n° article","art."}),None)
+                price=next((i for i,label in enumerate(headers) if label in {"prix unitaire ht","pu ht","p.u. ht"}),None)
+                if article is not None and price is not None:
+                    columns=(article,price)
+                    continue
+                if not columns or len(entries)<=max(columns):
+                    continue
+                number,amount=(entries[i] for i in columns)
+                if re.fullmatch(r"[0-9A-Za-z_-]{1,20}",number) and re.fullmatch(r"\d{1,12}(?:[.,]\d{1,4})?",amount):
+                    yield {"Article":number,"Prix unitaire HT":amount,"Page":str(page_number)}
+    except (PdfReadError, ValueError, RecursionError) as error:
+        raise HTTPException(422,"Tableau de devis introuvable dans le texte du PDF.") from error
+
+
+def bounded_pdf_rows(content):
+    with TemporaryDirectory(prefix="sou9na-quote-") as directory:
+        source=Path(directory,"source.pdf")
+        target=Path(directory,"rows.json")
+        source.write_bytes(content)
+        try:
+            result=subprocess.run([sys.executable,str(Path(__file__).resolve()),str(source),str(target)],timeout=25,
+                                  stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=False)
+            if result.returncode==0 and target.stat().st_size<=250_000:
+                return json.loads(target.read_text(encoding="utf8"))
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            pass
+    raise HTTPException(422,"Lecture du devis indisponible. Saisissez les valeurs depuis la pièce.")
+
+
+if __name__ == "__main__":
+    from itertools import islice
+
+    if os.name=="posix":
+        import resource
+
+        resource.setrlimit(resource.RLIMIT_AS,(512*1024*1024,)*2)
+    Path(sys.argv[2]).write_text(json.dumps(list(islice(pdf_quote_rows(Path(sys.argv[1]).read_bytes()),250)),
+                                            ensure_ascii=False),encoding="utf8")

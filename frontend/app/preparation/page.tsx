@@ -15,7 +15,7 @@ type Line = { id: string; number: string; designation: string; quantity: string 
 type Draft = { id: string; version: number; text_content: string; missing: string[]; approved_at?: string; provenance: Record<string, unknown> };
 type Supplier = { id: string; name: string; contact_id?: string; email?: string; phone?: string; opted_out_at?: string };
 type Room = {
-  room: { id: string; reference: string; lot: number; title: string; readiness: string; scope_reviewed: boolean };
+  room: { id: string; reference: string; lot: number; title: string; readiness: string; scope_reviewed: boolean; opening_date?: string; opening_source?: Locator };
   items: Item[]; lines: Line[]; drafts: Draft[]; rfqs: { id: string; state: string; response_due: string }[];
   assumptions: Record<string, string | null>; estimate: string | null;
   pricing: { ht: string; vat: string; ttc: string; profit: string | null; margin: string | null; complete: boolean };
@@ -25,7 +25,8 @@ type Rfq = {
   rfq: { id: string; state: string; response_due: string };
   lines: { price_line_id: string; snapshot: Line }[];
   recipients: { contact_id: string; state: string; name: string; email_link?: string; whatsapp_link?: string }[];
-  quotes: { id: string; price_line_id: string; contact_id: string; amount?: string; unit_cost: string; currency: string; lowest: boolean; expired: boolean; conformity: string; confirmed_at?: string }[];
+  quotes: { id: string; price_line_id: string; contact_id: string; unit_cost: string; currency: string; lowest: boolean; expired: boolean;
+    conformity: string; confirmed_at?: string; expires_on?: string; lead_days?: number; warranty?: string; brand?: string }[];
   text: string;
 };
 type Preference = { enabled: boolean; language: Lang; quiet_start?: string; quiet_end?: string; email_enabled?: boolean; whatsapp_enabled?: boolean };
@@ -275,24 +276,37 @@ function Drafts({ data,t,run,busy }: {data:Room;t:T;run:Command;busy:boolean}) {
   </section>;
 }
 
-function SpreadsheetSuggestions({ path,vault,t,run,busy }: {path:string;vault:Vault;t:T;run:Command;busy:boolean}) {
-  const [preview,setPreview]=useState<{rows:Record<string,string>[];source:{filename:string}}|null>(null);
-  const spreadsheets=vault.documents.filter(doc=>doc.scan_status==="clean"&&doc.filename.toLowerCase().endsWith(".xlsx"));
+function SpreadsheetSuggestions({ path,importPath,vault,t,run,busy }: {path:string;importPath?:string;vault:Vault;t:T;run:Command;busy:boolean}) {
+  const [preview,setPreview]=useState<{rows:Record<string,string>[];source:{filename:string;version_id:string}}|null>(null);
+  const spreadsheets=vault.documents.filter(doc=>doc.scan_status==="clean"&&
+    (doc.filename.toLowerCase().endsWith(".xlsx")||(!importPath&&doc.filename.toLowerCase().endsWith(".pdf"))));
   if(!spreadsheets.length) return null;
   return <details className="rounded-lg border border-line p-3">
-    <summary className="min-h-11 cursor-pointer font-semibold">{t("Lire les valeurs d’un classeur","قراءة القيم من ملف Excel")}</summary>
+    <summary className="min-h-11 cursor-pointer font-semibold">{importPath?t("Lire les valeurs d’un classeur","قراءة القيم من ملف Excel"):t("Lire un devis Excel ou PDF","قراءة عرض سعر بصيغة Excel أو PDF")}</summary>
     <Form submit={busy} submitText={t("Afficher les suggestions","عرض القيم المقترحة")} onSubmit={form=>run(async()=>{
       setPreview(await preparation(path,"POST",{version_id:flat(form,"source")}));
     })}>
-      <label className="block space-y-1 text-xs font-bold">{t("Classeur contrôlé dans le coffre","ملف Excel مفحوص في الخزنة")}<select name="source" className={fieldClass} required>
+      <label className="block space-y-1 text-xs font-bold">{t("Fichier contrôlé dans le coffre","ملف مفحوص في الخزنة")}<select name="source" className={fieldClass} required>
         {spreadsheets.map(doc=><option key={doc.id} value={doc.version_id}>{doc.title}</option>)}
       </select></label>
     </Form>
     {preview && <div className="space-y-2 pt-3">
       <p className="text-sm">{t("Vérifiez les valeurs puis reportez-les dans le formulaire.","تحقق من القيم ثم انقلها إلى الاستمارة.")} <bdi dir="ltr">{preview.source.filename}</bdi></p>
-      <ul className="max-h-64 divide-y divide-line overflow-auto">{preview.rows.map((item,index)=><li className="break-words py-2 text-sm" key={index} dir="auto">
-        {Object.entries(item).map(([key,value])=>`${key} · ${value || dash}`).join(" | ")}
-      </li>)}</ul>
+      {!preview.rows.length&&<p className="text-sm">{t("Aucune ligne lisible. Saisissez les valeurs depuis la pièce.","لم تُقرأ أي بنود. أدخل القيم من الوثيقة.")}</p>}
+      <form onSubmit={event=>{
+        event.preventDefault();
+        if(!importPath) return;
+        const form=new FormData(event.currentTarget);
+        run(()=>preparation(importPath,"POST",{version_id:preview.source.version_id,articles:form.getAll("articles")}));
+      }}>
+        <ul className="max-h-64 divide-y divide-line overflow-auto">{preview.rows.map((item,index)=><li className="break-words py-2 text-sm" key={index} dir="auto">
+          <label className="flex min-h-11 items-center gap-2">
+            {importPath&&/^[0-9A-Za-z_-]{1,20}$/.test(item.Article)&&<input type="checkbox" name="articles" value={item.Article}/>}
+            {Object.entries(item).map(([key,value])=>`${key} · ${value || dash}`).join(" | ")}
+          </label>
+        </li>)}</ul>
+        {importPath&&<button type="submit" className={actionClass} disabled={busy}>{t("Importer les lignes vérifiées","استيراد البنود بعد التحقق")}</button>}
+      </form>
     </div>}
   </details>;
 }
@@ -333,7 +347,7 @@ function Pricing({ data,vault,t,run,busy }: {data:Room;vault:Vault;t:T;run:Comma
           {t("Fiche comparée aux prescriptions","تمت مقارنة البطاقة بالمواصفات")}</label>
       </Form>
       <button className={linkClass} disabled={!data.pricing.complete||busy} onClick={()=>run(()=>preparationDownload(`${uri}/export`,"chiffrage.zip",true))}>{t("Exporter le chiffrage Excel et PDF","تصدير التسعير بصيغتي Excel وPDF")}</button>
-      <SpreadsheetSuggestions path={`${uri}/preview-xlsx`} vault={vault} t={t} run={run} busy={busy}/>
+      <SpreadsheetSuggestions path={`${uri}/preview-xlsx`} importPath={`${uri}/import-xlsx`} vault={vault} t={t} run={run} busy={busy}/>
     </section>
     <section className={panel}><h2 className="font-bold">{t("Hypothèses de coût et de marge","افتراضات التكلفة والهامش")}</h2>
       <Form submit={busy} submitText={t("Enregistrer les hypothèses","حفظ الافتراضات")} onSubmit={form=>run(()=>preparation(`${uri}/assumptions`,"PUT",{
@@ -353,6 +367,10 @@ function Rfqs({ data,suppliers,vault,t,lang,run,busy,mail }: {data:Room;supplier
   const [selected,setSelected]=useState<Rfq | null>(null);
   const [contact,setContact]=useState("");
   const uri=selected?`/rfqs/${selected.rfq.id}`:"";
+  const delivery:Record<string,string>={
+    prepared:t("Préparé","مُحضَّر"),dispatching:t("Envoi en cours","جارٍ الإرسال"),sent:t("Envoyé","أُرسل"),
+    ambiguous:t("Statut à vérifier","الحالة تحتاج تحققًا"),blocked:t("Envoi bloqué","الإرسال متوقف"),
+  };
   async function reload() { if(uri) setSelected(await preparation<Rfq>(uri)); }
   return <section className={panel}><h2 className="font-bold">{t("Demandes de prix et devis","طلبات الأسعار وعروض المورّدين")}</h2>
     <Form submit={busy} submitText={t("Préparer une demande de prix","تحضير طلب أسعار")} onSubmit={form=>run(async()=>{
@@ -374,13 +392,17 @@ function Rfqs({ data,suppliers,vault,t,lang,run,busy,mail }: {data:Room;supplier
     </button>)}</div>
     {selected&&<>
       <p className="whitespace-pre-line break-words text-sm" dir="auto">{selected.text}</p>
-      <SpreadsheetSuggestions key={selected.rfq.id} path={`${uri}/quotes/preview-xlsx`} vault={vault} t={t} run={run} busy={busy}/>
+      <SpreadsheetSuggestions key={selected.rfq.id} path={`${uri}/quotes/preview`} vault={vault} t={t} run={run} busy={busy}/>
       <div className="flex flex-wrap gap-2">
         {selected.rfq.state!=="approved"&&<button className={actionClass} disabled={busy} onClick={()=>{if(window.confirm(t("Approuver la demande et ses destinataires ?","اعتماد الطلب والمستلمين؟")))run(async()=>setSelected(await preparation<Rfq>(`${uri}/approve`,"POST")));}}>{t("Approuver la demande","اعتماد الطلب")}</button>}
         <button className={linkClass} onClick={()=>run(()=>preparationDownload(`${uri}/export`,"demande-de-prix.zip",true))}>{t("Exporter la demande","تصدير الطلب")}</button>
       </div>
       <ul className="divide-y divide-line">{selected.recipients.map(r=><li key={r.contact_id} className="space-y-2 py-3">
-        <strong>{r.name}</strong> <span className="text-xs" dir="auto">{r.state}</span>
+        <strong>{r.name}</strong> <span className="text-xs" dir="auto">{delivery[r.state]??r.state}</span>
+        {selected.lines.some(line=>!selected.quotes.some(q=>q.contact_id===r.contact_id&&q.price_line_id===line.price_line_id))&&
+          <details><summary className="min-h-11 cursor-pointer text-sm">{t("! Lignes sans réponse","! بنود بلا رد")}</summary>
+            <ul className="space-y-1 text-sm">{selected.lines.filter(line=>!selected.quotes.some(q=>q.contact_id===r.contact_id&&q.price_line_id===line.price_line_id))
+              .map(line=><li key={line.price_line_id} dir="auto">{line.snapshot.number} · {line.snapshot.designation}</li>)}</ul></details>}
         <div className="flex flex-wrap gap-2">
           {r.email_link&&<a className={linkClass} href={r.email_link}>{t("Préparer dans ma messagerie","فتح المسودة في البريد")}</a>}
           {r.whatsapp_link&&<a className={linkClass} href={r.whatsapp_link} target="_blank" rel="noreferrer">WhatsApp ↗</a>}
@@ -405,7 +427,7 @@ function Rfqs({ data,suppliers,vault,t,lang,run,busy,mail }: {data:Room;supplier
           {selected.lines.map(line=><option key={line.price_line_id} value={line.price_line_id}>{line.snapshot.number} · {line.snapshot.designation}</option>)}
         </select></label>
         <Field label={t("Prix unitaire HT","السعر الوحدوي دون الضريبة")} name="cost" type="number" required/>
-        <Field label={t("Devise","العملة")} name="currency" value="MAD" required/>
+        <Field label={t("Devise (ex. MAD)","العملة (مثلاً MAD)")} name="currency" required/>
         <Field label={t("Valable jusqu’au","صالح إلى")} name="valid" type="date"/>
         <Field label={t("Délai (jours)","أجل التسليم (أيام)")} name="days" type="number"/>
         <Field label={t("Garantie","الضمان")} name="warranty"/>
@@ -428,8 +450,11 @@ function Rfqs({ data,suppliers,vault,t,lang,run,busy,mail }: {data:Room;supplier
           <td className="p-2">{selected.lines.find(l=>l.price_line_id===q.price_line_id)?.snapshot.designation??dash}</td>
           <td className="p-2"><bdi dir="ltr">{q.unit_cost} {q.currency}</bdi></td>
           <td className="p-2">{q.expired?t("! Expiré","! منتهٍ"):q.lowest?t("✓ Plus bas confirmé","✓ الأدنى المؤكد"):q.conformity==="nonconforming"?t("× Non conforme","× غير مطابق"):t("À comparer","للمقارنة")}
+            <p className="text-xs text-muted">{q.expires_on?<bdi dir="ltr">{q.expires_on}</bdi>:t("Validité à préciser","الصلاحية تحتاج تحديدًا")}</p>
+            {[q.brand,q.lead_days!=null?`${q.lead_days} ${t("jours","يوم")}`:null,q.warranty].filter(Boolean).length>0&&
+              <p className="text-xs text-muted" dir="auto">{[q.brand,q.lead_days!=null?`${q.lead_days} ${t("jours","يوم")}`:null,q.warranty].filter(Boolean).join(" · ")}</p>}
             {!q.confirmed_at&&<button className={linkClass} onClick={()=>run(async()=>{await preparation(`${uri}/quotes/${q.id}/lines/${q.price_line_id}/confirm`,"POST");await reload();})}>{t("Confirmer la ligne","تأكيد السطر")}</button>}
-            {q.confirmed_at && !q.expired && q.currency==="MAD" && q.conformity==="conforming" &&
+            {q.confirmed_at && q.expires_on && !q.expired && q.currency==="MAD" && q.conformity==="conforming" &&
               <button className={linkClass} onClick={()=>run(()=>preparation(`${uri}/quotes/${q.id}/lines/${q.price_line_id}/use-cost`,"POST"))}>{t("Utiliser ce coût","استخدام هذه التكلفة")}</button>}
           </td>
         </tr>)}</tbody>
@@ -575,6 +600,19 @@ export default function PreparationPage() {
         {room&&tab==="devis"&&<Rfqs data={room} suppliers={suppliers} vault={vault} t={t} lang={lang} run={run} busy={busy} mail={mail}/>}
         {room&&tab==="price"&&<Pricing data={room} vault={vault} t={t} run={run} busy={busy}/>}
         {room&&tab==="audit"&&<section className={panel}><h2 className="font-bold">{t("Contrôle avant dépôt","المراجعة قبل الإيداع")}</h2>
+          <details className="rounded-lg border border-line p-3">
+            <summary className="min-h-11 cursor-pointer font-semibold">{t("Date d’ouverture publiée","تاريخ فتح الأظرفة المنشور")}
+              {room.room.opening_date&&<bdi dir="ltr"> · {room.room.opening_date}</bdi>}</summary>
+            <Cite reference={reference} source={room.room.opening_source}/>
+            <Form submit={busy} submitText={t("Confirmer la date citée","تأكيد التاريخ الموثّق")} onSubmit={form=>run(()=>preparation(`${roomUri}/opening`,"PUT",{
+              opening_date:flat(form,"opening"),filename:flat(form,"filename"),page:optional(form,"page")===null?null:Number(flat(form,"page")),article:optional(form,"article"),
+            }))}>
+              <Field name="opening" type="date" label={t("Date d’ouverture","تاريخ الفتح")} value={room.room.opening_date} required/>
+              <Field name="filename" label={t("Nom de la pièce citée","اسم الوثيقة المصدر")} value={room.room.opening_source?.filename} required/>
+              <Field name="page" type="number" label={t("Page","الصفحة")} value={room.room.opening_source?.pages?String(room.room.opening_source.pages):null}/>
+              <Field name="article" label={t("Article","المادة")} value={room.room.opening_source?.article}/>
+            </Form>
+          </details>
           {room.audit.length===0&&<p className="text-sm">{t("✓ Contrôles disponibles satisfaits.","✓ اجتياز الفحوص المتاحة.")}</p>}
           {room.audit.map((issue,index)=><div key={issue.code+index} className="space-y-1 border-t border-line py-2 text-sm">
             <p dir="auto">{issue.severity==="blocker"?"×":"!"} {issue.message}</p><Cite reference={reference} source={issue.source}/>

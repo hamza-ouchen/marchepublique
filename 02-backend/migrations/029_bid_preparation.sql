@@ -37,7 +37,7 @@ CREATE TABLE bidprep.document_versions (
 CREATE TABLE bidprep.preparation_rooms (
     company_id uuid NOT NULL REFERENCES public.companies(id) ON DELETE CASCADE,
     id uuid NOT NULL DEFAULT gen_random_uuid(), reference text NOT NULL REFERENCES public.tenders(reference),
-    lot integer NOT NULL CHECK (lot >= 0), title text NOT NULL, submission_date date, opening_date date,
+    lot integer NOT NULL CHECK (lot >= 0), title text NOT NULL, submission_date date, opening_date date, opening_source jsonb,
     readiness text NOT NULL DEFAULT 'draft' CHECK (readiness IN ('draft','ready')),
     scope_reviewed boolean NOT NULL DEFAULT false, created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (company_id,id), UNIQUE(company_id,reference,lot)
