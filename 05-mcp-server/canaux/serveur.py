@@ -117,7 +117,8 @@ async def envoyer_whatsapp(
         # on réordonne les variables selon l'ordre déclaré dans le gabarit,
         # indépendamment de l'ordre fourni par l'appelant.
         gabarit = obtenir_gabarit(nom_gabarit)
-        variables_ordonees = {name: variables[name] for name in gabarit.variables}
+        noms_variables = ("nom_client", "nb_appels_offres", "lien_dashboard") if nom_gabarit == "digest" else gabarit.variables
+        variables_ordonees = {name: variables[name] for name in noms_variables}
         resultat = await envoyer_template_whatsapp(
             destinataire, nom_gabarit, variables_ordonees, langue=gabarit.langue
         )

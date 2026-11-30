@@ -57,7 +57,7 @@ def _json_value(valeur: Any, defaut: Any) -> Any:
 def composer(date_cible: str, company: str | None = None) -> dict[str, Any]:
     with _conn() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT DISTINCT company_id FROM scores WHERE calcule_le::date = %s"
+            "SELECT DISTINCT company_id FROM scores WHERE (calcule_le AT TIME ZONE 'Africa/Casablanca')::date = %s"
             + (" AND company_id = %s" if company else ""),
             (date_cible, company) if company else (date_cible,),
         )
@@ -69,13 +69,13 @@ def composer(date_cible: str, company: str | None = None) -> dict[str, Any]:
             cur.execute(
                 "SELECT s.reference, s.match_total, s.composantes, v.verdict, "
                 "       v.controles, v.justifications, v.risques_a_verifier, "
-                "       t.objet, t.date_remise, t.organisme "
+                "       t.objet, t.date_remise, t.heure_remise, t.organisme "
                 "FROM scores s "
                 "LEFT JOIN verdicts v "
                 "  ON v.company_id = s.company_id AND v.reference = s.reference "
                 " AND v.rendu_le >= s.calcule_le "
                 "JOIN tenders t ON t.reference = s.reference "
-                "WHERE s.company_id = %s AND s.calcule_le::date = %s "
+                "WHERE s.company_id = %s AND (s.calcule_le AT TIME ZONE 'Africa/Casablanca')::date = %s "
                 "AND t.statut = 'ouvert' "
                 "AND t.date_remise >= (now() AT TIME ZONE 'Africa/Casablanca')::date "
                 "AND (t.heure_remise IS NULL OR t.date_remise + t.heure_remise > now() AT TIME ZONE 'Africa/Casablanca') "
@@ -114,6 +114,8 @@ def composer(date_cible: str, company: str | None = None) -> dict[str, Any]:
                 "organisme": r.get("organisme") or "",
                 "match": r["match_total"],
                 "remise": str(r["date_remise"]) if r.get("date_remise") else "",
+                "heure_remise": str(r["heure_remise"])[:5] if r.get("heure_remise") else "",
+                "decision_reason": controles.get("_reason") or "",
                 "verdict": verdict,
                 "confiance": controles.get("_confiance", "faible"),
                 "source_preuve": controles.get("_source_preuve", "metadata_seul"),
