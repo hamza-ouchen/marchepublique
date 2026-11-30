@@ -1,15 +1,16 @@
 "use client";
 
-// Tableau de bord entreprise — design premium "Sou9na" (paper / encre /
-// vert émeraude / safran / terracotta), porté depuis le mockup soukna.
-// Données de démonstration, bilingue FR/AR avec bascule RTL.
-
 import { useEffect, useMemo, useRef, useState } from "react";
 import OpportunityReview from "@/components/opportunity-review";
-import PreparationLink from "@/components/preparation-link";
+import { preparationHref } from "@/components/preparation-link";
 import ChatPanel from "@/components/chat-panel";
-import TenderCard from "@/components/tender-card";
-import { formatDate as fmtDate, formatRegion, opportunityHref, deadlineTimestamp } from "@/lib/tender-presentation";
+import Link from "next/link";
+import { nextTask } from "@/components/decision-brief";
+import { TenderDeadline } from "@/components/decision-status";
+import { preparation } from "@/lib/preparation";
+import { DashboardIcon } from "./dashboard-icon";
+import styles from "./dashboard.module.css";
+import { formatDate as fmtDate, formatRegion, opportunityHref, deadlineTimestamp, decisionAmounts, formatMoney } from "@/lib/tender-presentation";
 import { followingLabels, verdictLabels } from "@/lib/tender-i18n";
 import { api } from "@/lib/api";
 import type { CompanyProfile, Opportunity } from "@/lib/types";
@@ -323,7 +324,18 @@ const T: Record<Lang, Record<string, string>> = {
   },
 };
 
-// ------------------------------------------------------------------ mock data
+const PAGE_SIZE = 12;
+const WEEK = 7 * 86_400_000;
+
+function outsideSector(offer: Opp) {
+  return Boolean(offer.lots?.length && offer.lots.every(lot => lot.sector_status === "outside_sector"));
+}
+
+function upcoming(offer: Opp) {
+  return offer.saved ? offer.status === "study" || offer.status === "prep" : offer.verdict !== "nogo" && !outsideSector(offer);
+}
+
+// ------------------------------------------------------------------ opportunity data
 function toOpp(o: Opportunity): Opp {
   const sector = (o.sector in SECTORS ? o.sector : "services") as Opp["sector"];
   const statut: Status =
@@ -360,7 +372,6 @@ export default function DashboardPage() {
       confiance?: string;
       risques?: string[];
     }>;
-    stats: { total: number; go: number; a_etudier: number; no_go: number; dossiers_suivis: number };
   } | null>(null);
   const [toast, setToast] = useState("");
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -407,7 +418,6 @@ export default function DashboardPage() {
         setDigestInfo({
           date: data.date,
           lines: data.digest?.top_matchs || [],
-          stats: data.stats,
         });
         setApiError("");
       })
@@ -428,25 +438,6 @@ export default function DashboardPage() {
     };
   }, []);
 
-  const digestTexte = useMemo(() => {
-    if (!digestInfo) return lang === "fr" ? "Chargement du digest…" : "جارٍ تحميل الملخص…";
-    const date = new Date(`${digestInfo.date}T12:00:00`);
-    const dateFr = Number.isNaN(date.getTime())
-      ? digestInfo.date
-      : date.toLocaleDateString("fr-MA", { day: "2-digit", month: "long", year: "numeric" });
-    const lignes = digestInfo.lines.slice(0, 5).map((m, i) => {
-      const risques = (m.risques || []).slice(0, 2).join(" · ") || "—";
-      return lang === "fr"
-        ? `  ${i + 1}. ${m.objet || m.reference} — ${m.match}/100 · confiance ${m.confiance || "faible"}\n     Risques : ${risques}`
-        : `  ${i + 1}. ${m.objet || m.reference} — ${m.match}/100 · الثقة ${m.confiance || "faible"}\n     المخاطر: ${risques}`;
-    });
-    const s = digestInfo.stats;
-    if (lang === "ar") {
-      return `مرحباً،\n\nملخص ${dateFr} :\n\n📋 أفرص مختارة :\n${lignes.join("\n") || "  لا توجد فرص"}\n\n📊 توصية تقدّم: ${s.go} · للدراسة: ${s.a_etudier} · تجاوز: ${s.no_go}`;
-    }
-    return `Bonjour,\n\nVoici votre synthèse du ${dateFr} :\n\n📋 Opportunités sélectionnées :\n${lignes.join("\n") || "  Aucune opportunité"}\n\n📊 À préparer : ${s.go} · À étudier : ${s.a_etudier} · À écarter : ${s.no_go}`;
-  }, [digestInfo, lang]);
-
   // filtres
   const [kw, setKw] = useState("");
   const [sector, setSector] = useState("all");
@@ -458,7 +449,28 @@ export default function DashboardPage() {
   // drawer + notifications
   const [activeId, setActiveId] = useState<string | null>(null);
   const [downloading, setDownloading] = useState<string | null>(null);
-  const [notifOpen, setNotifOpen] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [weekOnly, setWeekOnly] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [now, setNow] = useState(Date.now);
+  const [preparationEnabled, setPreparationEnabled] = useState(false);
+  const listRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!companyId) return;
+    let current = true;
+    void preparation<{ enabled: boolean }>("/capabilities").then(result => {
+      if (current) setPreparationEnabled(result.enabled);
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [companyId]);
+
+  useEffect(() => setVisibleCount(PAGE_SIZE), [kw, sector, city, verdict, otype, sort, weekOnly]);
 
   const [profile, setProfile] = useState<CompanyProfile | null>(null);
   const [profileBusy, setProfileBusy] = useState(false);
@@ -501,11 +513,6 @@ export default function DashboardPage() {
     });
     return () => { current = false; };
   }, [tab]);
-
-  // alertes (démo)
-  const [waEnabled, setWaEnabled] = useState(true);
-  const [mailEnabled, setMailEnabled] = useState(true);
-  const [thresh, setThresh] = useState(70);
 
   const t = (key: string) => T[lang][key] ?? key;
 
@@ -573,6 +580,8 @@ export default function DashboardPage() {
     [opps],
   );
 
+  const deadlines = useMemo(() => new Map(opps.map(o => [o.id, deadlineTimestamp(o.deadline, o.deadline_time)])), [opps]);
+
   const filtered = useMemo(() => {
     const needle = kw.trim().toLowerCase();
     const out = opps.filter((o) => {
@@ -584,44 +593,25 @@ export default function DashboardPage() {
         o.source_ref.toLowerCase().includes(needle);
       const matchSector = sector === "all" || o.sector === sector;
       const matchCity = city === "all" || o.city === city;
-      const matchVerdict = verdict === "all" || o.verdict === verdict;
+      const matchVerdict = verdict === "all" || o.verdict === verdict && !outsideSector(o) && (verdict !== "go" || !o.multi_lot || o.best_lot != null);
       const matchType = otype === "all" || o.opportunity_type === otype;
-      return matchKw && matchSector && matchCity && matchVerdict && matchType;
+      const time = deadlines.get(o.id) ?? Infinity;
+      return matchKw && matchSector && matchCity && matchVerdict && matchType &&
+        (!weekOnly || upcoming(o) && time > now && time - now < WEEK);
     });
-    out.sort((a, b) =>
-      sort === "deadline"
-        ? deadlineTimestamp(a.deadline, a.deadline_time) - deadlineTimestamp(b.deadline, b.deadline_time)
-        : (b.match_score ?? -1) - (a.match_score ?? -1),
-    );
+    out.sort((a, b) => {
+      if (sort === "score") return (outsideSector(b) ? -1 : b.match_score ?? -1) - (outsideSector(a) ? -1 : a.match_score ?? -1);
+      const aTime = deadlines.get(a.id) ?? Infinity;
+      const bTime = deadlines.get(b.id) ?? Infinity;
+      return Number(aTime <= now) - Number(bTime <= now) || (aTime === bTime ? 0 : aTime - bTime);
+    });
     return out;
-  }, [opps, kw, sector, city, verdict, otype, sort, lang]);
+  }, [opps, kw, sector, city, verdict, otype, sort, lang, now, weekOnly, deadlines]);
 
   const saved = useMemo(() => opps.filter((o) => o.saved), [opps]);
   const activeOpp = activeId ? opps.find((o) => o.id === activeId) : null;
 
-  const stats = useMemo(
-    () => ({
-      new24: opps.filter((o) => o.is_new).length,
-      go: opps.filter((o) => o.verdict === "go").length,
-      study: opps.filter((o) => o.verdict === "study").length,
-      saved: opps.filter((o) => o.saved).length,
-    }),
-    [opps],
-  );
-
-  const notifs = useMemo(
-    () =>
-      opps
-        .filter((o) => o.verdict !== "nogo")
-        .slice(0, 4)
-        .map((o) => ({
-          title: o.title[lang],
-          city: o.city,
-          score: o.match_score,
-          deadline: o.deadline,
-        })),
-    [opps, lang],
-  );
+  const readyCount = opps.filter(o => o.verdict === "go" && !outsideSector(o) && (!o.multi_lot || o.best_lot != null)).length;
 
   // ---------------------------------------------------------- actions
   async function toggleSave(o: Opp) {
@@ -662,248 +652,250 @@ export default function DashboardPage() {
     setVerdict("all");
     setOtype("all");
     setSort("deadline");
+    setWeekOnly(false);
   }
 
-  // ---------------------------------------------------------- header
-  const headerEl = (
-    <header className="sticky top-0 z-40 bg-[#f5f0e6ed] backdrop-blur-md border-b border-line px-4 lg:px-8 py-3">
-      <div className="workspace-header-row max-w-[1400px] mx-auto flex items-center justify-between gap-4">
-        <div className="flex items-center gap-6">
-          <a href="/" className="flex items-center gap-2 text-xl font-bold tracking-tight text-ink">
-            <svg className="w-8 h-8 text-greenbrand" viewBox="0 0 40 40" fill="none" aria-hidden="true">
-              <path d="M20 2 38 20 20 38 2 20Z" fill="currentColor" />
-              <path d="M20 10 30 20 20 30 10 20Z" fill="#f5f0e6" />
-              <path d="M20 15 25 20 20 25 15 20Z" fill="#c2603a" />
-            </svg>
-            <span className="font-display">Sou9na</span>
-            <span className="text-[10px] uppercase tracking-wider bg-greenbg text-greenbrand px-2 py-0.5 rounded font-bold border border-greenbrand/20 hidden sm:inline-block">
-              {t("espacePro")}
-            </span>
-          </a>
-        </div>
+  const ar = lang === "ar";
+  const loc = (fr: string, arabic: string) => ar ? arabic : fr;
+  const navigation = [
+    ["feed", loc("Vue d’ensemble", "نظرة عامة"), "grid"],
+    ["dossiers", t("tabDossiers"), "folder"],
+    ["profile", loc("Profil entreprise", "ملف الشركة"), "building"],
+    ["alerts", loc("Alertes et synthèses", "التنبيهات والملخصات"), "bell"],
+  ] as const;
+  const tools = [
+    ["vault", loc("Coffre-fort", "الخزنة"), "shield"],
+    ["suppliers", loc("Fournisseurs", "المورّدون"), "users"],
+    ["alerts", loc("Alertes de préparation", "تنبيهات التحضير"), "clock"],
+  ] as const;
+  const toolLinks = tools.map(([view, label, icon]) => <Link key={view} href={`/preparation?view=${view}`}>
+    <DashboardIcon name={icon}/><span>{label}</span>
+  </Link>);
+  const arrow = <span className={styles.arrow}><DashboardIcon name="arrow"/></span>;
+  const listHeading = loc("Opportunités", "الفرص");
+  const displayed = filtered.slice(0, visibleCount);
+  const closingOffers = opps
+    .map(offer => ({ offer, time: deadlines.get(offer.id) ?? Infinity }))
+    .filter(({ offer, time }) => Number.isFinite(time) && time > now &&
+      upcoming(offer))
+    .sort((a, b) => a.time - b.time);
+  const closingWeek = closingOffers.filter(({ time }) => time - now < WEEK);
+  const followedClosing = closingOffers.filter(({ offer }) => offer.saved);
+  const nextClosings = (followedClosing.length ? followedClosing : closingOffers).slice(0, 3);
+  const refinementCount = [sector, city, otype].filter(value => value !== "all").length;
 
-        <div className="workspace-header-tools flex items-center gap-3">
-          {companyId && <ChatPanel lang={lang} companyId={companyId} />}
-          <button
-            onClick={toggleLang}
-            type="button"
-            className="border border-line bg-white hover:bg-paper px-3 py-1.5 rounded-md text-xs font-semibold text-ink transition-all"
-          >
-            {lang === "fr" ? "العربية" : "Français"}
+  function selectTab(next: typeof tab) {
+    setTab(next);
+    window.scrollTo({ top: 0 });
+  }
+
+  function focusList(filter: string = "all", deadline = false) {
+    resetFilters();
+    setVerdict(filter);
+    setWeekOnly(deadline);
+    listRef.current?.focus({ preventScroll: true });
+    listRef.current?.scrollIntoView({ block: "start" });
+  }
+
+  const sidebarEl = (
+    <aside className={styles.sidebar}>
+      <a href="/dashboard" className={styles.brand} aria-label="Sou9na">
+        <span className={styles.brandMark} aria-hidden="true"><span/></span>
+        <span>Sou9na</span>
+      </a>
+      {preparationEnabled && <details className={styles.mobileTools}>
+        <summary><DashboardIcon name="folder"/>{loc("Préparation", "التحضير")}</summary>
+        <nav aria-label={loc("Outils de préparation", "أدوات التحضير")}>{toolLinks}</nav>
+      </details>}
+      <nav aria-label={loc("Navigation principale", "التنقل الرئيسي")} className={styles.nav}>
+        {navigation.map(([id, label, icon]) => (
+          <button key={id} type="button" aria-current={tab === id ? "page" : undefined}
+            onClick={() => selectTab(id)}>
+            <DashboardIcon name={icon}/><span>{label}</span>
+            {id === "dossiers" && saved.length > 0 && <small>{saved.length}</small>}
           </button>
+        ))}
+      </nav>
+      {preparationEnabled && (
+        <nav aria-label={loc("Outils de préparation", "أدوات التحضير")} className={styles.toolNav}>
+          <p>{loc("Préparation", "التحضير")}</p>
+          {toolLinks}
+        </nav>
+      )}
+    </aside>
+  );
 
-          <div className="relative">
-            <button
-              onClick={() => setNotifOpen((v) => !v)}
-              type="button"
-              className="border border-line bg-white hover:bg-paper p-2 rounded-md text-ink relative transition-all"
-              aria-label={t("notifications")}
-            >
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
-              </svg>
-              {notifs.length > 0 && (
-                <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-terra rounded-full ring-2 ring-white" />
-              )}
-            </button>
-            {notifOpen && (
-              <div className="workspace-notifications absolute right-0 rtl:right-auto rtl:left-0 mt-2 w-80 bg-white border border-line rounded-lg shadow-xl p-3 z-50">
-                <div className="flex items-center justify-between border-b border-line pb-2 mb-2">
-                  <span className="text-xs font-bold text-ink">{t("notifTitle")}</span>
-                  <span className="text-[10px] bg-greenbg text-greenbrand px-1.5 py-0.5 rounded font-bold">
-                    {notifs.length}
-                  </span>
-                </div>
-                <div className="space-y-2 text-xs max-h-72 overflow-y-auto">
-                  {notifs.length === 0 && (
-                    <p className="text-muted py-3 text-center">{t("noNotif")}</p>
-                  )}
-                  {notifs.map((n, i) => (
-                    <div key={i} className="p-2 bg-paper/60 rounded border border-line/50">
-                      <p className="font-semibold text-ink">
-                        {t("match")} {n.score == null ? "—" : n.score + "/100"} — {n.title}
-                      </p>
-                      <span className="text-[10px] text-muted">
-                        {n.city} · {fmtDate(n.deadline, lang)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2 pl-2 border-l rtl:border-l-0 rtl:border-r rtl:pl-0 rtl:pr-2 border-line">
-            <div className="workspace-company-initials w-8 h-8 rounded-full bg-greenbrand text-white flex items-center justify-center font-bold text-xs shadow-sm">
-              {companyInitials}
-            </div>
-            <div className="hidden lg:block text-left rtl:text-right">
-              <div className="text-xs font-bold text-ink leading-none">{companyName}</div>
-              <div className="text-[10px] text-muted mt-0.5">{fName}</div>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                clearAuth();
-                window.location.href = "/";
-              }}
-              className="workspace-logout text-[11px] font-semibold text-muted hover:text-redbrand transition-colors ms-2"
-              aria-label={t("logout")}
-            >
-              <span className="workspace-logout-label">{t("logout")}</span>
-              <span className="workspace-logout-icon" aria-hidden="true">{lang === "ar" ? "↩" : "↪"}</span>
-            </button>
-          </div>
+  const headerEl = (
+    <header className={styles.topbar}>
+      <span className={styles.breadcrumb}>{loc("Espace entreprise", "مساحة الشركة")} <span aria-hidden="true">/</span> <strong>{navigation.find(([id]) => id === tab)?.[1]}</strong></span>
+      <div className={styles.headerTools}>
+        {companyId && <ChatPanel lang={lang} companyId={companyId}/>}
+        <button type="button" className={styles.language} onClick={toggleLang} lang={ar ? "fr" : "ar"}>{ar ? "Français" : "العربية"}</button>
+        <div className={styles.account}>
+          <button type="button" className={styles.avatar} aria-label={t("tabProfile")} title={companyName} onClick={() => selectTab("profile")}>{companyInitials}</button>
+          <button type="button" className={styles.iconButton} aria-label={t("logout")} title={t("logout")} onClick={() => { clearAuth(); window.location.href = "/"; }}><DashboardIcon name="logout"/></button>
         </div>
       </div>
     </header>
   );
 
-  // ---------------------------------------------------------- tabs
-  const tabsEl = (
-    <nav className="bg-white border-b border-line px-4 lg:px-8">
-      <div className="workspace-tabs max-w-[1400px] mx-auto flex items-center gap-1 sm:gap-6 py-1">
-        {(
-          [
-            ["feed", t("tabFeed")],
-            ["dossiers", t("tabDossiers")],
-            ["profile", t("tabProfile")],
-            ["alerts", t("tabAlerts")],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            onClick={() => setTab(id)}
-            className={`tab-btn px-3 sm:px-4 py-3 text-xs sm:text-sm font-medium text-muted hover:text-ink transition-all flex items-center gap-2 whitespace-nowrap ${
-              tab === id ? "active" : ""
-            }`}
-          >
-            {label}
-            {id === "dossiers" && (
-              <span className="bg-paper text-ink border border-line text-[10px] font-bold px-1.5 py-0.5 rounded-full">
-                {saved.length}
-              </span>
-            )}
-          </button>
-        ))}
-      </div>
-    </nav>
+  const overviewEl = (
+    <>
+      <section className={styles.hero} aria-labelledby="dashboard-title">
+        <div>
+          <p className={styles.company}><DashboardIcon name="building"/> <bdi>{companyName}</bdi></p>
+          <h1 id="dashboard-title">{loc("Pilotez vos marchés publics", "أدر فرص الصفقات العمومية")}</h1>
+          <p>{loc("Repérez les marchés adaptés à votre entreprise et préparez vos réponses à temps.", "اختر الصفقات المناسبة لشركتك وجهّز عروضك في الوقت المحدد.")}</p>
+        </div>
+        <Link className={styles.heroLink} href="/offres">{loc("Explorer les offres", "استكشف العروض")} {arrow}</Link>
+      </section>
+
+      <section className={styles.metrics} aria-label={loc("Indicateurs de la sélection", "مؤشرات الفرص المختارة")}>
+        <button type="button" onClick={() => focusList("go")}>
+          <span className={styles.metricIcon}><DashboardIcon name="check"/></span>
+          <span><strong>{readyCount}</strong><span>{loc("À préparer", "للتحضير")}</span></span>{arrow}
+        </button>
+        <button type="button" onClick={() => focusList("all", true)}>
+          <span className={styles.metricIcon}><DashboardIcon name="clock"/></span>
+          <span><strong>{closingWeek.length}</strong><span>{loc("Clôtures sous 7 jours", "إغلاق خلال ٧ أيام")}</span></span>{arrow}
+        </button>
+        <button type="button" onClick={() => selectTab("dossiers")}>
+          <span className={styles.metricIcon}><DashboardIcon name="folder"/></span>
+          <span><strong>{saved.length}</strong><span>{loc("Dossiers suivis", "الملفات المتابَعة")}</span></span>{arrow}
+        </button>
+      </section>
+    </>
   );
 
-  // ---------------------------------------------------------- KPI
-  const kpisEl = (
-    <section className="queue-intro">
-      <h1>{lang === "ar" ? "فرص الترشّح" : "Opportunités à arbitrer"}</h1>
-      <div className="queue-modes" aria-label={lang === "ar" ? "تصفية حسب القرار" : "Filtrer par décision"}>
-        {([["all",lang==="ar"?"الكل":"Toutes",opps.length],["go",lang==="ar"?"للتحضير":"À préparer",stats.go],
-          ["study",verdictLabels[lang].study,stats.study],["nogo",verdictLabels[lang].nogo,opps.filter(o=>o.verdict==="nogo").length]] as const).map(([key,label,count]) =>
-          <button key={key} type="button" aria-pressed={verdict===key} onClick={()=>setVerdict(key)}>{label} <b>{count}</b></button>)}
-      </div>
-    </section>
-  );
-
-  function oppCard(o: Opp) {
-    return <TenderCard key={o.id} offer={o} lang={lang} onReview={()=>setActiveId(o.id)}
-      onSave={()=>void toggleSave(o)} onDownload={()=>void downloadOriginal(o.id)} saving={savingId!==null} downloading={downloading===o.id}/>;
+  function offerRow(o: Opp) {
+    const pending = o.multi_lot && o.best_lot == null;
+    const { estimate, guarantee, exempt } = decisionAmounts(o);
+    const decision = pending ? "pending" : o.verdict;
+    const outside = outsideSector(o);
+    const followLabel = followingLabels[lang][o.saved ? "unfollow" : "follow"];
+    return (
+      <article className={styles.offer} key={o.id}>
+        <div className={styles.offerTop}>
+          <div className={styles.offerMeta}>
+            <span className={styles.decision} data-state={outside || pending ? "pending" : decision}>{outside ? loc("Hors secteur", "خارج القطاع") : verdictLabels[lang][decision]}</span>
+            <bdi dir="ltr">{o.source_ref}</bdi>
+            {o.best_lot != null && <span>{loc("Lot", "الحصة")} {o.best_lot}</span>}
+          </div>
+          <div className={styles.offerTools}>
+            <button type="button" className={styles.iconButton} aria-pressed={o.saved} aria-label={followLabel} title={followLabel} disabled={savingId !== null} onClick={() => void toggleSave(o)}>
+              <DashboardIcon name="bookmark"/>
+            </button>
+            <button type="button" className={styles.iconButton} aria-label={loc("Télécharger le DCE", "تحميل ملف المناقصة")} title={loc("Télécharger le DCE", "تحميل ملف المناقصة")} disabled={downloading === o.id} onClick={() => void downloadOriginal(o.id)}>
+              <DashboardIcon name="download"/>
+            </button>
+          </div>
+        </div>
+        <h3><Link href={opportunityHref(o.id)}>{o.card_title || o.title[lang]}</Link></h3>
+        <p className={styles.buyer}><bdi>{o.buyer[lang]}</bdi>{o.city && <> <span aria-hidden="true">·</span> <bdi>{o.city}</bdi></>}</p>
+        <dl className={styles.figures}>
+          <div><dt>{loc("Clôture", "آخر أجل")}</dt><dd><TenderDeadline offer={o} lang={lang}/></dd></div>
+          <div><dt>{loc("Estimation", "التقدير")}</dt><dd>{estimate == null ? "—" : <bdi dir="ltr">{formatMoney(estimate)}</bdi>}</dd></div>
+          <div><dt>{loc("Caution", "الضمان")}</dt><dd>{exempt ? loc("Non exigée", "غير مطلوب") : guarantee == null ? "—" : <bdi dir="ltr">{formatMoney(guarantee)}</bdi>}</dd></div>
+        </dl>
+        <div className={styles.offerFooter}>
+          <div className={styles.offerNext}>
+            <p><strong>{loc("Prochaine étape", "الخطوة التالية")}</strong> {outside ? loc("Concentrez-vous sur les marchés de votre secteur.", "ركّز على الصفقات التي تناسب قطاعك.") : nextTask(o, lang)}</p>
+            {!outside && !pending && o.match_score != null && <span>{loc("Match", "المطابقة")} <bdi dir="ltr">{o.match_score}/100</bdi></span>}
+          </div>
+          <button type="button" className={styles.analysisButton} onClick={() => setActiveId(o.id)}>{loc("Voir l’analyse", "عرض التحليل")} {arrow}</button>
+        </div>
+      </article>
+    );
   }
 
   const feedEl = (
-    <section className="space-y-4">
-      <div className="bg-white border border-line rounded-lg p-4 shadow-sm space-y-3">
-        <div className="flex flex-col md:flex-row items-center justify-between gap-3">
-          <div className="w-full md:w-1/3">
-            <input
-              type="text"
-              value={kw}
-              onChange={(e) => setKw(e.target.value)}
-              aria-label={t("searchPlaceholder")} placeholder={t("searchPlaceholder")}
-              className="w-full bg-paper/50 border border-line rounded-md px-3 py-2 text-xs text-ink placeholder-muted focus:bg-white focus:border-greenbrand focus:ring-1 focus:ring-greenbrand transition-all"
-            />
+    <div className={styles.overviewGrid}>
+      <section className={styles.list} ref={listRef} tabIndex={-1} aria-labelledby="opportunities-title">
+        <header className={styles.listHeader}>
+          <h2 id="opportunities-title">{listHeading}</h2>
+          <span aria-live="polite">{filtered.length} {loc(filtered.length === 1 ? "résultat" : "résultats", "نتيجة")}</span>
+        </header>
+        <div className={styles.listFilters}>
+          <div className={styles.toolbar}>
+            <label className={styles.search}><DashboardIcon name="search"/><input type="search" value={kw} onChange={event => setKw(event.target.value)} aria-label={t("searchPlaceholder")} placeholder={t("searchPlaceholder")}/></label>
+            <button type="button" className={styles.filterButton} aria-expanded={filtersOpen} aria-controls="advanced-filters" onClick={() => setFiltersOpen(!filtersOpen)}>
+              <DashboardIcon name="filter"/>{loc("Filtres", "الفلاتر")}{refinementCount > 0 && <b>{refinementCount}</b>}
+            </button>
           </div>
-          <div className="w-full md:w-2/3 flex flex-wrap items-center justify-end gap-2 text-xs">
-            <select
-              aria-label={t("allSectors")} value={sector}
-              onChange={(e) => setSector(e.target.value)}
-              className="flex-1 min-w-[130px] bg-paper/50 border border-line rounded-md px-2.5 py-2 text-ink focus:bg-white focus:border-greenbrand"
-            >
+          <div id="advanced-filters" className={styles.refinements} hidden={!filtersOpen}>
+            <select aria-label={t("allSectors")} value={sector} onChange={event => setSector(event.target.value)}>
               <option value="all">{t("allSectors")}</option>
-              {sectors.map((s) => (
-                <option key={s} value={s}>
-                  {SECTORS[s][lang]}
-                </option>
-              ))}
+              {sectors.map(s => <option key={s} value={s}>{SECTORS[s][lang]}</option>)}
             </select>
-            <select
-              aria-label={t("allCities")} value={city}
-              onChange={(e) => setCity(e.target.value)}
-              className="flex-1 min-w-[120px] bg-paper/50 border border-line rounded-md px-2.5 py-2 text-ink focus:bg-white focus:border-greenbrand"
-            >
-              <option value="all">{t("allCities")}</option>
-              {cities.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
+            <select aria-label={loc("Région", "الجهة")} value={city} onChange={event => setCity(event.target.value)}>
+              <option value="all">{loc("Toutes les régions", "كل الجهات")}</option>
+              {cities.map(c => <option key={c} value={c}>{c}</option>)}
             </select>
-
-            <select
-              aria-label={t("allTypes")} value={otype}
-              onChange={(e) => setOtype(e.target.value)}
-              className="flex-1 min-w-[120px] bg-paper/50 border border-line rounded-md px-2.5 py-2 text-ink focus:bg-white focus:border-greenbrand"
-            >
+            <select aria-label={t("allTypes")} value={otype} onChange={event => setOtype(event.target.value)}>
               <option value="all">{t("allTypes")}</option>
               <option value="appel_offres">{t("typeAO")}</option>
               <option value="bon_commande">{t("typeBC")}</option>
               <option value="consultation">{t("typeConsult")}</option>
             </select>
-            <button
-              onClick={resetFilters}
-              className="bg-paper hover:bg-line border border-line text-muted hover:text-ink px-3 py-2 rounded-md font-semibold transition-all"
-              type="button"
-            >
-              {t("resetBtn")}
-            </button>
           </div>
-        </div>
-        <div className="workspace-filter-summary flex items-center justify-between pt-2 border-t border-line/60 text-xs text-muted">
-          <div>
-            <span className="font-bold text-ink">{filtered.length}</span> {t("oppsFound")}
-          </div>
-          <div className="flex items-center gap-2">
-            <span className="workspace-sort-label">{t("sortBy")}</span>
-            <select
-              aria-label={t("sortBy")} value={sort}
-              onChange={(e) => setSort(e.target.value)}
-              className="bg-transparent border-0 text-ink font-semibold focus:ring-0 cursor-pointer p-0 text-xs"
-            >
-              <option value="score">{t("sortMatch")}</option>
-              <option value="deadline">{t("sortDeadline")}</option>
+          <div className={styles.listControls}>
+            <div className={styles.modes} aria-label={loc("Filtrer par décision", "تصفية حسب القرار")}>
+              {(["all", "go", "study", "nogo"] as const).map(key => (
+                <button key={key} type="button" aria-pressed={verdict === key}
+                  onClick={() => setVerdict(key)}>{key === "all" ? loc("Toutes", "الكل") : verdictLabels[lang][key]}</button>
+              ))}
+            </div>
+            <select aria-label={loc("Tri des opportunités", "ترتيب الفرص")} value={sort} onChange={event => setSort(event.target.value)}>
+              <option value="deadline">{loc("Clôture proche", "أقرب إغلاق")}</option>
+              <option value="score">{loc("Meilleur Match", "أعلى مطابقة")}</option>
             </select>
           </div>
+          {(weekOnly || refinementCount > 0 || kw || verdict !== "all") && <div className={styles.appliedFilters}>
+            {weekOnly && <button type="button" onClick={() => setWeekOnly(false)}>{loc("Clôture sous 7 jours", "إغلاق خلال ٧ أيام")} <span aria-hidden="true">×</span></button>}
+            <button type="button" onClick={resetFilters}>{t("resetBtn")}</button>
+          </div>}
         </div>
-      </div>
+        {displayed.length ? <>
+          {displayed.map(offerRow)}
+          {displayed.length < filtered.length && <div className={styles.more}><button type="button" onClick={() => setVisibleCount(count => count + PAGE_SIZE)}>{loc("Afficher plus", "عرض المزيد")}</button></div>}
+        </> : <div className={styles.empty}>
+          <DashboardIcon name="search"/>
+          <h3>{opps.length ? t("noResultsTitle") : loc("Aucune opportunité dans votre sélection", "لا توجد فرص في قائمتك")}</h3>
+          <p>{opps.length ? t("noResultsText") : loc("Consultez le catalogue ou ajustez vos critères dans votre profil.", "تصفّح قائمة العروض أو عدّل معاييرك في ملف الشركة.")}</p>
+          {opps.length ? <button className={styles.analysisButton} onClick={resetFilters} type="button">{t("resetBtn")}</button> : <Link className={styles.analysisButton} href="/offres">{loc("Explorer les offres", "استكشف العروض")}</Link>}
+        </div>}
+      </section>
 
-      {filtered.length === 0 ? (
-        <div className="bg-white border border-dashed border-line rounded-lg p-12 text-center text-muted">
-          <h3 className="text-base font-bold text-ink">{t("noResultsTitle")}</h3>
-          <p className="text-xs mt-1">{t("noResultsText")}</p>
-          <button
-            onClick={resetFilters}
-            className="mt-4 bg-greenbrand text-white text-xs font-bold px-4 py-2 rounded hover:bg-[#18553f] transition-all"
-            type="button"
-          >
-            {t("resetBtn")}
-          </button>
-        </div>
-      ) : (
-        <div className="bid-list">
-          {filtered.map(oppCard)}
-        </div>
-      )}
-    </section>
+      <aside className={styles.rail} aria-label={loc("Suivi de la sélection", "متابعة الفرص")}>
+        <section className={styles.panel}>
+          <header><span className={styles.panelIcon}><DashboardIcon name="clock"/></span><div>
+            <h2>{loc("Prochaines clôtures", "آجال الإغلاق القادمة")}</h2>
+            <p>{followedClosing.length ? loc("Dossiers suivis", "الملفات المتابَعة") : loc("Dans votre sélection", "من قائمة فرصك")}</p>
+          </div></header>
+          {nextClosings.length ? <ul className={styles.closings}>
+            {nextClosings.map(({ offer }) => (
+              <li key={offer.id}><button type="button" onClick={() => setActiveId(offer.id)}>
+                <div><bdi dir="ltr">{offer.source_ref}</bdi><strong>{offer.card_title || offer.title[lang]}</strong><TenderDeadline offer={offer} lang={lang}/></div>{arrow}
+              </button></li>
+            ))}
+          </ul> : <p className={styles.panelEmpty}>{loc("Aucune date de clôture à venir.", "لا توجد آجال إغلاق قادمة.")}</p>}
+        </section>
+        <section className={styles.panel}>
+          <header><span className={styles.panelIcon}><DashboardIcon name="folder"/></span><div>
+            <h2>{loc("Suivi des réponses", "متابعة العروض")}</h2>
+            <p>{loc("Avancement des dossiers suivis", "تقدّم الملفات المتابَعة")}</p>
+          </div></header>
+          <dl className={styles.progress}>
+            {(["study", "prep", "submitted"] as const).map((stage, index) => <div key={stage}><dt><span data-stage={stage}/>{t(["statusStudy", "statusPrep", "statusSubmitted"][index])}</dt>
+              <dd>{saved.filter(o => o.status === stage).length}</dd></div>)}
+          </dl>
+          <button type="button" className={styles.panelLink} onClick={() => selectTab("dossiers")}>{loc("Ouvrir mes dossiers", "افتح ملفاتي")}{arrow}</button>
+        </section>
+      </aside>
+    </div>
   );
 
-  // ---------------------------------------------------------- dossiers
+
   function dossierCard(o: Opp) {
     return (
       <div key={o.id} className="bg-white border border-line rounded p-3 shadow-sm space-y-2 text-xs">
@@ -921,6 +913,7 @@ export default function DashboardPage() {
           placeholder={t("notePlaceholder")}
           className="w-full bg-paper/50 border border-line rounded px-2 py-1 text-[11px] text-ink placeholder-muted focus:bg-white"
         />
+        {preparationEnabled && (o.status === "study" || o.status === "prep") && <Link href={preparationHref(o)} className={styles.dossierPrep}>{loc("Préparer l’offre", "تحضير العرض")}{arrow}</Link>}
         <div className="flex items-center justify-between pt-1 text-[10px]">
           <select
             value={o.status}
@@ -1089,57 +1082,30 @@ export default function DashboardPage() {
 
   // ---------------------------------------------------------- alertes
   const alertsEl = (
-    <section className="space-y-4">
-      <div className="bg-white border border-line rounded-lg p-6 shadow-sm max-w-3xl mx-auto space-y-6">
+    <section className={styles.digest} aria-labelledby="alerts-heading">
+      <header>
         <div>
-          <h2 className="font-display text-2xl font-bold text-ink">{t("alertsHeading")}</h2>
-          <p className="text-xs text-muted mt-1">{t("alertsDesc")}</p>
+          <h1 id="alerts-heading">{loc("Alertes et synthèses", "التنبيهات والملخصات")}</h1>
+          <p>{loc("Retrouvez les opportunités de votre synthèse quotidienne.", "اطّلع على الفرص الواردة في ملخصك اليومي.")}</p>
         </div>
-        <div className="space-y-4 text-xs">
-          <div className="p-4 bg-paper/50 border border-line rounded-lg flex items-center justify-between">
-            <div>
-              <div className="font-bold text-ink">{t("alertDailyTitle")}</div>
-              <div className="text-muted text-[11px]">{t("alertDailySub")}</div>
-            </div>
-            <input type="checkbox" checked={mailEnabled} onChange={(e) => setMailEnabled(e.target.checked)}
-              className="w-4 h-4 accent-greenbrand cursor-pointer" />
-          </div>
-          <div className="p-4 bg-paper/50 border border-line rounded-lg flex items-center justify-between">
-            <div>
-              <div className="font-bold text-ink">{t("alertWaTitle")}</div>
-              <div className="text-muted text-[11px]">{t("alertWaSub")}</div>
-            </div>
-            <input type="checkbox" checked={waEnabled} onChange={(e) => setWaEnabled(e.target.checked)}
-              className="w-4 h-4 accent-greenbrand cursor-pointer" />
-          </div>
-          <div className="p-4 bg-paper/50 border border-line rounded-lg space-y-2">
-            <div className="flex items-center justify-between font-bold text-ink">
-              <span>{t("alertThreshTitle")}</span>
-              <span className="text-greenbrand font-extrabold text-sm">{thresh}%</span>
-            </div>
-            <input type="range" min={50} max={90} step={5} value={thresh}
-              onChange={(e) => setThresh(parseInt(e.target.value, 10))}
-              className="w-full accent-greenbrand cursor-pointer" />
-            <div className="flex justify-between text-[10px] text-muted">
-              <span>50%</span><span>70%</span><span>90%</span>
-            </div>
-          </div>
-        </div>
-        <div className="pt-4 border-t border-line text-right rtl:text-left">
-          <button onClick={() => showToast(t("alertSavedToast"))}
-            className="bg-greenbrand hover:bg-[#18553f] text-white px-5 py-2 rounded text-xs font-bold transition-all shadow-sm"
-            type="button">
-            {t("saveAlertsBtn")}
-          </button>
-        </div>
-        <div className="pt-4 border-t border-line">
-          <h3 className="text-xs font-bold text-ink uppercase tracking-wider mb-2">{t("lastDigest")}</h3>
-          <div className="hint mb-2">
-            {digestInfo?.date || "—"} · {lang === "fr" ? "email" : "بريد إلكتروني"}
-          </div>
-          <pre className="digest-pre">{digestTexte}</pre>
-        </div>
-      </div>
+        {preparationEnabled && <Link className={styles.analysisButton} href="/preparation?view=alerts">{loc("Gérer les alertes de préparation", "إدارة تنبيهات التحضير")}{arrow}</Link>}
+      </header>
+      <section className={styles.panel} aria-labelledby="digest-heading">
+        <header>
+          <span className={styles.panelIcon}><DashboardIcon name="bell"/></span>
+          <div><h2 id="digest-heading">{loc("Synthèse quotidienne", "الملخص اليومي")}</h2>
+          {digestInfo?.date && <p>{fmtDate(digestInfo.date, lang)}</p>}</div>
+        </header>
+        {digestInfo?.lines.length ? <ul className={styles.digestItems}>
+          {digestInfo.lines.map(item => {
+            const offer = opps.find(o => o.id === item.reference);
+            return <li key={item.reference}>
+              <div><bdi dir="ltr">{offer?.source_ref || item.reference}</bdi><h3>{offer?.card_title || item.objet || item.reference}</h3></div>
+              <Link href={opportunityHref(item.reference)} className={styles.dossierPrep}>{loc("Ouvrir le dossier", "افتح الملف")}{arrow}</Link>
+            </li>;
+          })}
+        </ul> : <p className={styles.panelEmpty}>{loc("Aucune opportunité dans la synthèse du jour.", "لا توجد فرص في ملخص اليوم.")}</p>}
+      </section>
     </section>
   );
 
@@ -1176,12 +1142,13 @@ export default function DashboardPage() {
   }
 
   return (
-    <div className="client-workspace min-h-screen text-ink">
+    <div className={`client-workspace ${styles.workspace}`} dir={ar ? "rtl" : "ltr"}>
+      <a className={styles.skip} href="#dashboard-content">{loc("Aller au contenu", "انتقل إلى المحتوى")}</a>
+      {sidebarEl}
+      <div className={styles.content}>
       {headerEl}
-      {tabsEl}
-      <PreparationLink lang={lang}/>
 
-      <main className="workspace-main mx-auto px-4 lg:px-8 py-6 space-y-6">
+      <main className={styles.main} id="dashboard-content">
         {apiError && (
           <section role="alert" className="rounded-lg border border-line bg-white p-5">
             <p>{lang === "fr" ? "Les opportunités sont temporairement indisponibles." : "الفرص غير متاحة مؤقتًا."}</p>
@@ -1204,7 +1171,7 @@ export default function DashboardPage() {
         )}
         {tab === "feed" && !loading && !apiError && initStatus === "ready" && (
           <>
-            {kpisEl}
+            {overviewEl}
             {feedEl}
           </>
         )}
@@ -1213,9 +1180,8 @@ export default function DashboardPage() {
         {tab === "alerts" && alertsEl}
       </main>
 
-      <footer className="border-t border-line py-5 text-center text-[11px] text-muted">
-        {t("footer")}
-      </footer>
+      <footer className={styles.footer}>{t("footer")}</footer>
+      </div>
 
       {drawerEl}
 
