@@ -109,6 +109,8 @@ export type Opportunity = {
 
 export type OpportunityAction = {
   status: "published" | "document" | "verify" | "decision" | "risk" | "recommendation";
+  category?: string;
+  lot?: number | null;
   title: string;
   action: string;
   excerpt?: string;

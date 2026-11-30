@@ -523,6 +523,15 @@ label.field input:focus, label.field select:focus, label.field textarea:focus {
 .source-preview {display:block;width:100%;height:calc(100dvh - 98px);min-height:320px;border:0;background:white}
 .source-message {max-width:520px;margin:clamp(22px,7vh,68px) auto;padding:20px;background:#fffdfa;border:1px solid #d5ded5;border-radius:12px}
 .source-recovery {display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.source-reference {display:inline-flex;align-items:center;gap:5px;position:relative;max-width:100%;min-width:0}
+.source-reference-info {display:grid;place-items:center;border:1px solid #d6dfd5;background:#eef4ed;border-radius:50%;width:24px;height:24px;flex:none;color:#224d37;font-size:14px}
+.source-reference-preview {display:none;position:absolute;z-index:30;inset-inline-start:0;inset-block-end:100%;width:min(330px,calc(100vw - 48px));padding:12px;border:1px solid #cbdacc;border-radius:9px;background:#fffdfa;color:#273f32;font-size:12px;line-height:1.55;box-shadow:0 12px 32px #102d2530;overflow-wrap:anywhere}
+.source-reference-preview :is(strong,bdi,small) {display:block}
+.source-reference-preview>bdi {margin:3px 0 5px}
+.source-reference-preview>small {margin-top:7px;color:#4b6356}
+.source-reference>a:focus-visible~.source-reference-preview,.source-reference[data-expanded=true]>.source-reference-preview {display:block}
+@media(hover:hover){.source-reference:hover>.source-reference-preview {display:block}}
+@media(max-width:720px){.source-reference-info {width:44px;height:44px}}
 .source-progress {height:5px;overflow:hidden;background:#e5ede5;border-radius:8px;margin-top:13px}
 .source-progress span {display:block;width:35%;height:100%;background:#589577;animation:source-pulse 1.6s ease-in-out infinite alternate}
 @keyframes source-pulse {to {transform:translateX(170%)}}
