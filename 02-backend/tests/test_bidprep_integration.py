@@ -24,7 +24,7 @@ DSN = os.getenv("SOU9NA_BIDPREP_TEST_DSN")
 pytestmark = pytest.mark.skipif(not DSN,reason="Configure a disposable bidprep_test database")
 
 
-def test_isolation_approval_quotes_and_export(monkeypatch):
+def test_isolation_approval_quotes_and_export(monkeypatch, tmp_path):
     reference="QA-BIDPREP/2026"
     day=today()
     due=(day+timedelta(days=10)).isoformat()
@@ -40,6 +40,7 @@ def test_isolation_approval_quotes_and_export(monkeypatch):
         """)
         migration=Path(__file__).resolve().parents[1]/"migrations"/"029_bid_preparation.sql"
         conn.execute(migration.read_text(encoding="utf8"))
+        conn.execute(migration.with_name("030_bidprep_private_objects.sql").read_text(encoding="utf8"))
         for company in (a,b):
             conn.execute("INSERT INTO companies VALUES(%s,'Entreprise QA',%s,'active','pro')",(company,f"{company}@example.invalid"))
             conn.execute("INSERT INTO favoris VALUES(%s,%s)",(str(company),reference))
@@ -48,6 +49,7 @@ def test_isolation_approval_quotes_and_export(monkeypatch):
         conn.execute("INSERT INTO tender_documents VALUES(%s,'RC.pdf')",(reference,))
         monkeypatch.setenv("SOU9NA_BIDPREP","1")
         monkeypatch.setenv("SOU9NA_BIDPREP_ENCRYPTION_KEY","disposable-only-test-encryption-key")
+        monkeypatch.setenv("SOU9NA_BIDPREP_OBJECT_ROOT", str(tmp_path))
         monkeypatch.setattr(bidprep_api.db,"connect",lambda:conn)
         monkeypatch.setattr(bidprep_api.db,"putconn",lambda _conn:None)
         monkeypatch.setattr(bidprep_files,"scan",lambda _content:"clean")
@@ -80,10 +82,16 @@ def test_isolation_approval_quotes_and_export(monkeypatch):
               "content_base64":base64.b64encode(b"%PDF-1.4\nSynthetic fixture").decode()}
         doc=check("POST","/vault",json=body).json()
         assert check("GET","/vault",hb).json()["documents"]==[]
-        assert send("GET",f"/vault/versions/{doc['id']}/download",hb).status_code==404
+        document_route=f"/vault/versions/{doc['id']}/download"
+        assert send("POST",document_route+"-link",hb).status_code==404
+        assert send("GET",document_route).status_code==403
         assert send("GET",f"/vault/{doc['document_id']}/versions",hb).status_code==404
         assert send("DELETE",f"/vault/{doc['document_id']}",hb).status_code==404
-        assert check("GET",f"/vault/versions/{doc['id']}/download").content.startswith(b"%PDF")
+        ticket=check("POST",document_route+"-link").json()["url"].split("#")[1]
+        assert send("GET",document_route,{**hb,"X-Vault-Ticket":ticket}).status_code==403
+        assert check("GET",document_route,{**ha,"X-Vault-Ticket":ticket}).content.startswith(b"%PDF")
+        objects=list(tmp_path.rglob("*.pgp"))
+        assert len(objects)==1 and b"%PDF" not in objects[0].read_bytes()
         check("POST","/vault",json={**body,"document_id":doc["document_id"]})
         assert send("POST","/vault",hb,json={**body,"document_id":doc["document_id"]}).status_code==404
         room=check("POST","/rooms",json={"reference":reference}).json()
@@ -178,6 +186,8 @@ def test_isolation_approval_quotes_and_export(monkeypatch):
         check("PUT","/preferences/expiry",json={"enabled":False})
         assert check("GET","/preferences",hb).json()["expiry"]["enabled"] is True
         check("DELETE",f"/vault/{doc['document_id']}")
+        assert not objects[0].exists()
+        assert send("GET",document_route,{**ha,"X-Vault-Ticket":ticket}).status_code==404
         assert check("GET",route).json()["room"]["readiness"]=="draft"
         conn.execute("CREATE ROLE bidprep_test_rls NOLOGIN")
         conn.execute("GRANT USAGE ON SCHEMA bidprep TO bidprep_test_rls")

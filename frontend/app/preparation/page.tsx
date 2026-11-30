@@ -12,7 +12,7 @@ type VaultDoc = { id: string; version_id: string; title: string; filename: strin
 type Vault = { types: { code: string; label_fr: string; label_ar: string }[]; documents: VaultDoc[] };
 type Item = { id: string; title: string; requirement: string; source: Locator; stage: string; assignee?: string; due_date?: string; comments?: string; document_version_id?: string; confirmation?: string; document_status: string };
 type Line = { id: string; number: string; designation: string; quantity: string | null; unit: string | null; unit_price: string | null; unit_cost: string | null; vat: string | null; technical_version_id?: string; technical_reviewed?: boolean };
-type Draft = { id: string; version: number; text_content: string; missing: string[]; approved_at?: string; provenance: Record<string, unknown> };
+type Draft = { id: string; version: number; text_content: string; missing: string[]; approved_at?: string; official_filename?: string; provenance: Record<string, unknown> };
 type Supplier = { id: string; name: string; contact_id?: string; email?: string; phone?: string; opted_out_at?: string };
 type Room = {
   room: { id: string; reference: string; lot: number; title: string; readiness: string; scope_reviewed: boolean; opening_date?: string; opening_source?: Locator };
@@ -250,24 +250,50 @@ function Checklist({ data, vault, t, run, busy }: { data:Room; vault:Vault; t:T;
 
 function Drafts({ data,t,run,busy }: {data:Room;t:T;run:Command;busy:boolean}) {
   const uri=`/rooms/${data.room.id}/drafts`;
+  const formUri=`/rooms/${data.room.id}/official-forms`;
   const [changes,setChanges]=useState<unknown>(null);
+  const [models,setModels]=useState<{filename:string;supported:boolean}[]>([]);
+  const [loaded,setLoaded]=useState(false);
+  useEffect(()=>{
+    let active=true;
+    void preparation<typeof models>(formUri).then(list=>{if(active){setModels(list);setLoaded(true);}})
+      .catch(()=>{if(active)setLoaded(false);});
+    return()=>{active=false;};
+  },[formUri]);
   return <section className={panel}><h2 className="font-bold">{t("Brouillons à vérifier et signer","مسودات للمراجعة والتوقيع")}</h2>
+    {models.length>0&&<div className="space-y-3 rounded-lg border border-line bg-paper p-3">
+      <h3 className="font-bold">{t("Modèles officiels du DCE","النماذج الرسمية لملف المناقصة")}</h3>
+      <ul className="flex flex-wrap gap-2">{models.map(model=><li key={model.filename}><Cite reference={data.room.reference} source={model}/></li>)}</ul>
+      {data.items.length>0&&models.some(model=>model.supported)&&<Form submit={busy} submitText={t("Préremplir le modèle officiel","تعبئة النموذج الرسمي مبدئيًا")} onSubmit={form=>run(()=>preparation(formUri,"POST",{
+        item_id:flat(form,"item"),filename:flat(form,"filename"),individual_company:form.has("individual"),
+      }))}>
+        <label className="space-y-1 text-xs font-bold">{t("Modèle à préremplir","النموذج المراد تعبئته")}<select name="filename" className={fieldClass}>
+          {models.filter(model=>model.supported).map(model=><option key={model.filename} value={model.filename}>{model.filename}</option>)}
+        </select></label>
+        <label className="space-y-1 text-xs font-bold">{t("Pièce de la checklist associée","الوثيقة المرتبطة من القائمة")}<select name="item" className={fieldClass}>
+          {data.items.map(item=><option key={item.id} value={item.id}>{item.title}</option>)}
+        </select></label>
+        <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" name="individual" required/>
+          {t("La société soumissionne seule, en tant que personne morale.","تترشح الشركة منفردة بصفتها شخصًا اعتباريًا.")}</label>
+      </Form>}
+    </div>}
     {data.items.length>0&&<Form submit={busy} submitText={t("Générer le brouillon","إنشاء المسودة")} onSubmit={form=>run(()=>preparation(uri,"POST",{
       item_id:flat(form,"item"),kind:flat(form,"kind"),team:optional(form,"team"),equipment:optional(form,"equipment"),
     }))}>
       <label className="space-y-1 text-xs font-bold">{t("Exigence","المتطلب")}<select name="item" className={fieldClass}>{data.items.map(item=><option key={item.id} value={item.id}>{item.title}</option>)}</select></label>
       <label className="space-y-1 text-xs font-bold">{t("Type de brouillon","نوع المسودة")}<select name="kind" className={fieldClass}>
-        <option value="technical_memo">{t("Note sur les moyens","مذكرة الوسائل")}</option><option value="company_identification">{t("Fiche d’identité d’entreprise","بطاقة تعريف الشركة")}</option>
+        <option value="technical_memo">{t("Note sur les moyens","مذكرة الوسائل")}</option>{loaded&&!models.length&&<option value="company_identification">{t("Fiche d’identité d’entreprise","بطاقة تعريف الشركة")}</option>}
       </select></label>
       <Field name="team" label={t("Moyens humains mobilisables","الوسائل البشرية المتاحة")} long/>
       <Field name="equipment" label={t("Moyens techniques mobilisables","الوسائل التقنية المتاحة")} long/>
     </Form>}
     {data.drafts.map(draft=><details key={draft.id} className="rounded-lg border border-line p-3">
-      <summary className="min-h-11 cursor-pointer font-semibold">{t("Version","الإصدار")} <bdi dir="ltr">{draft.version}</bdi> · {draft.approved_at?t("Vérifiée, non signée","مراجَعة وغير موقّعة"):t("Brouillon","مسودة")}</summary>
+      <summary className="min-h-11 cursor-pointer font-semibold">{t("Version","الإصدار")} <bdi dir="ltr">{draft.version}</bdi> · {draft.approved_at?t("Vérifiée, non signée","مراجَعة وغير موقّعة"):t("Brouillon","مسودة")}{draft.official_filename&&<bdi className="ms-2 break-all" dir="ltr">{draft.official_filename}</bdi>}</summary>
       <p className="whitespace-pre-line break-words text-sm" dir="auto">{draft.text_content}</p>
+      {draft.missing.length>0&&<ul className="list-inside list-disc text-sm text-muted">{draft.missing.map(value=><li key={value} dir="auto">{value}</li>)}</ul>}
       <details><summary className="min-h-11 cursor-pointer text-sm">{t("Provenance","مصادر البيانات")}</summary><pre className="whitespace-pre-wrap break-all text-xs" dir="auto">{JSON.stringify(draft.provenance,null,2)}</pre></details>
       <div className="flex flex-wrap gap-2">
-        {(["docx","pdf"] as const).map(format=><button className={linkClass} key={format} onClick={()=>run(()=>preparationDownload(`${uri}/${draft.id}/download?format=${format}`,`brouillon.${format}`))}>{format.toUpperCase()}</button>)}
+        {(draft.official_filename?["docx"]:["docx","pdf"]).map(format=><button className={linkClass} key={format} onClick={()=>run(()=>preparationDownload(`${uri}/${draft.id}/download?format=${format}`,draft.official_filename?`brouillon-${draft.official_filename}`:`brouillon.${format}`))}>{format.toUpperCase()}</button>)}
         <button className={linkClass} onClick={()=>run(async()=>setChanges(await preparation(`${uri}/${draft.id}/diff`)))}>{t("Comparer les versions","مقارنة الإصدارات")}</button>
         {!draft.approved_at&&<button className={linkClass} disabled={busy||!!draft.missing.length} onClick={()=>{if(window.confirm(t("Approuver cette version non signée ?","الموافقة على هذه النسخة غير الموقعة؟")))run(()=>preparation(`${uri}/${draft.id}/approve`,"POST"));}}>{t("Approuver après revue","اعتماد بعد المراجعة")}</button>}
       </div>

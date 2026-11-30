@@ -22,7 +22,9 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app import db
 import bidprep_channels
+import bidprep_storage
 from bidprep_files import DOCX, MAX_FILE, bounded_pdf_rows, docx, intake, pdf, safe_filename, spreadsheet_rows, xlsx, zip_entries
+from bidprep_forms import fill_word, model_candidates
 from bidprep_rules import document_status, preparation_audit, price_totals, requirements, schedule, today
 
 class PreparationRoute(APIRoute):
@@ -258,6 +260,12 @@ class Draft(Body):
     equipment: str | None = Field(default=None, max_length=2500)
 
 
+class OfficialDraft(Body):
+    item_id: UUID
+    filename: str = Field(min_length=1,max_length=500)
+    individual_company: Literal[True]
+
+
 class Preference(Body):
     enabled: bool = True
     language: Literal["fr", "ar"] = "fr"
@@ -303,6 +311,11 @@ def upload(body: Upload, company=Depends(access)):
     filename, media_type, digest, state = intake(body.filename, content)
     with tenant(cid) as conn:
         lock_company(conn, cid)
+        return save_upload(conn, cid, body, filename, media_type, digest, state, content, key)
+
+
+def save_upload(conn, cid, body, filename, media_type, digest, state, content, key):
+    with conn.transaction():
         consumed = conn.execute("SELECT COALESCE(sum(size_bytes),0) AS used FROM bidprep.document_versions WHERE company_id=%s",
                                 (cid,)).fetchone()["used"]
         if consumed + len(content) > limit("STORAGE_MIB", 100) * 1024 * 1024:
@@ -315,15 +328,24 @@ def upload(body: Upload, company=Depends(access)):
         else:
             doc = one(conn, """INSERT INTO bidprep.company_documents(company_id,document_type,title)
                                VALUES(%s,%s,%s) RETURNING id""", (cid, body.document_type, body.title))
-        version = one(conn, """INSERT INTO bidprep.document_versions
-              (company_id,document_id,version,filename,media_type,size_bytes,sha256,encrypted_content,issuer,
+        ciphertext = conn.execute("SELECT pgp_sym_encrypt_bytea(%s,%s,'cipher-algo=aes256') AS payload",
+                                  (content,key)).fetchone()["payload"]
+        object_key = bidprep_storage.write(cid, ciphertext) if bidprep_storage.configured() else None
+        try:
+            version = one(conn, """INSERT INTO bidprep.document_versions
+              (company_id,document_id,version,filename,media_type,size_bytes,sha256,encrypted_content,object_key,issuer,
                issue_date,expiry_date,expiry_not_applicable,notes,scan_status)
            VALUES(%s,%s,(SELECT COALESCE(max(version),0)+1 FROM bidprep.document_versions WHERE company_id=%s AND document_id=%s),
-               %s,%s,%s,%s,pgp_sym_encrypt_bytea(%s,%s,'cipher-algo=aes256'),%s,%s,%s,%s,%s,%s)
+               %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
            RETURNING id,document_id,version,scan_status""",
-                      (cid, doc["id"], cid, doc["id"], filename, media_type, len(content), digest, content, key, body.issuer,
+                      (cid, doc["id"], cid, doc["id"], filename, media_type, len(content), digest,
+                       None if object_key else ciphertext, object_key, body.issuer,
                        body.issue_date, body.expiry_date, body.expiry_not_applicable, body.notes, state))
-        audit(conn, cid, "upload_document", version["id"])
+            audit(conn, cid, "upload_document", version["id"])
+        except Exception:
+            if object_key:
+                bidprep_storage.remove(cid, object_key)
+            raise
         return version
 
 
@@ -339,17 +361,45 @@ def versions(document_id: UUID, company=Depends(access)):
         return rows
 
 
-def clean_binary(conn, cid, version_id, key):
-    return one(conn, """SELECT v.filename,v.media_type,pgp_sym_decrypt_bytea(v.encrypted_content,%s) AS content
+def clean_version(conn, cid, version_id):
+    return one(conn, """SELECT v.filename,v.media_type,v.sha256,v.encrypted_content,v.object_key
         FROM bidprep.document_versions v JOIN bidprep.company_documents d ON d.company_id=v.company_id AND d.id=v.document_id
-        WHERE v.company_id=%s AND v.id=%s AND d.deleted_at IS NULL AND v.scan_status='clean'""", (key, cid, version_id))
+        WHERE v.company_id=%s AND v.id=%s AND d.deleted_at IS NULL AND v.scan_status='clean'""", (cid, version_id))
+
+
+def clean_binary(conn, cid, version_id, key):
+    from hashlib import sha256
+
+    row = clean_version(conn, cid, version_id)
+    try:
+        blob = bidprep_storage.read(cid, row["object_key"]) if row["object_key"] else row["encrypted_content"]
+    except (OSError, ValueError, KeyError) as error:
+        raise HTTPException(503,"Objet du coffre indisponible.") from error
+    content = conn.execute("SELECT pgp_sym_decrypt_bytea(%s,%s) AS content", (blob, key)).fetchone()["content"]
+    if sha256(content).hexdigest() != row["sha256"]:
+        raise HTTPException(503,"Contrôle d’intégrité du coffre en échec.")
+    return {"filename":row["filename"],"media_type":row["media_type"],"content":content}
+
+
+@router.post("/vault/versions/{version_id}/download-link")
+def issue_download(version_id: UUID, response: Response, company=Depends(access)):
+    cid = company["id"]
+    with tenant(cid) as conn:
+        clean_version(conn, cid, version_id)
+        audit(conn, cid, "issue_download", version_id)
+    token = bidprep_storage.issue_ticket(cid, version_id, encrypt_key())
+    response.headers["Cache-Control"] = "private, no-store"
+    return {"url":f"/api/preparation/vault/versions/{version_id}/download#{token}",
+            "expires_in":bidprep_storage.TICKET_SECONDS}
 
 
 @router.get("/vault/versions/{version_id}/download")
-def download_document(version_id: UUID, company=Depends(access)):
+def download_document(version_id: UUID, ticket: str | None = Header(None, alias="X-Vault-Ticket"), company=Depends(access)):
     cid = company["id"]
+    key = encrypt_key()
+    bidprep_storage.check_ticket(ticket,cid,version_id,key)
     with tenant(cid) as conn:
-        row = clean_binary(conn, cid, version_id, encrypt_key())
+        row = clean_binary(conn, cid, version_id, key)
         audit(conn, cid, "download_document", version_id)
         return attachment(bytes(row["content"]), row["filename"], row["media_type"])
 
@@ -365,6 +415,8 @@ def remove_document(document_id: UUID, company=Depends(access)):
                WHERE i.company_id=r.company_id AND i.room_id=r.id AND v.document_id=%s)""", (cid, document_id))
         one(conn, "DELETE FROM bidprep.company_documents WHERE company_id=%s AND id=%s RETURNING id", (cid, document_id))
         audit(conn, cid, "delete_document", document_id)
+    with tenant(cid) as conn:
+        bidprep_storage.flush_cleanup(conn,cid)
     return Response(status_code=204)
 
 
@@ -408,7 +460,7 @@ def room_data(conn, cid, room_id):
     audit_results = preparation_audit(room, items, totals, today_value, lines)
     if estimate and estimate["statut"] != "ouvert":
         audit_results.insert(0, {"code":"closed","severity":"blocker","message":"Consultation fermée.", "source":None})
-    documents = conn.execute("""SELECT id,item_id,document_kind,version,fields,provenance,text_content,missing,approved_at
+    documents = conn.execute("""SELECT id,item_id,document_kind,version,fields,provenance,text_content,missing,approved_at,official_filename
         FROM bidprep.generated_documents WHERE company_id=%s AND room_id=%s ORDER BY created_at DESC LIMIT 100""", (cid, room_id)).fetchall()
     rfqs = conn.execute("""SELECT * FROM bidprep.rfqs WHERE company_id=%s AND room_id=%s ORDER BY created_at DESC LIMIT 100""",
                         (cid, room_id)).fetchall()
@@ -661,6 +713,53 @@ def create_draft(room_id: UUID, body: Draft, company=Depends(access)):
         return draft
 
 
+def official_models(conn, room):
+    rows=conn.execute("""SELECT filename FROM public.tender_documents WHERE reference=%s
+                         AND filename IS NOT NULL GROUP BY filename ORDER BY filename LIMIT 100""",(room["reference"],)).fetchall()
+    return model_candidates(rows,room["lot"])
+
+
+@router.get("/rooms/{room_id}/official-forms")
+def forms_list(room_id: UUID, company=Depends(access)):
+    with tenant(company["id"]) as conn:
+        return official_models(conn,room_row(conn,company["id"],room_id))
+
+
+@router.post("/rooms/{room_id}/official-forms",status_code=201)
+def fill_official(room_id: UUID, body: OfficialDraft, company=Depends(access)):
+    from opportunity_archive import piece_from_dce
+
+    cid=company["id"]
+    with tenant(cid) as conn:
+        lock_company(conn,cid)
+        room=room_row(conn,cid,room_id)
+        item=one(conn,"SELECT id, source FROM bidprep.preparation_items WHERE company_id=%s AND room_id=%s AND id=%s",
+                 (cid,room_id,body.item_id))
+        candidates={model["filename"]:model["supported"] for model in official_models(conn,room)}
+        if body.filename not in candidates:
+            raise HTTPException(404,"Modèle introuvable pour cette consultation et ce lot.")
+        if not candidates[body.filename]:
+            raise HTTPException(422,"Ce modèle nécessite un remplissage manuel.")
+        stored=one(conn,"SELECT content FROM public.dce_archives WHERE reference=%s",(room["reference"],))
+        raw, media_type=piece_from_dce(bytes(stored["content"]),body.filename)
+        if media_type!=DOCX:
+            raise HTTPException(422,"Ce modèle n’est pas un document Word reconnu.")
+        content, output_type, fields, source, missing=fill_word(raw,company,body.filename)
+        provenance={**source,"DCE":{"reference":room["reference"],"filename":body.filename,"lot":room["lot"] or None}}
+        draft=one(conn,"""INSERT INTO bidprep.generated_documents
+             (company_id,room_id,item_id,document_kind,version,fields,provenance,text_content,missing,
+              official_filename,official_media_type,official_encrypted_content)
+             VALUES(%s,%s,%s,'official_dce',
+                (SELECT COALESCE(max(version),0)+1 FROM bidprep.generated_documents WHERE company_id=%s AND item_id=%s AND document_kind='official_dce'),
+                %s,%s,%s,%s,%s,%s,pgp_sym_encrypt_bytea(%s,%s,'cipher-algo=aes256'))
+             RETURNING id,version""",(cid,room_id,item["id"],cid,item["id"],Jsonb(fields),Jsonb(provenance),
+             "\n".join(f"{label} — {value or '[Manquant]'}" for label,value in fields.items()),Jsonb(missing),
+             safe_filename(body.filename),output_type,content,encrypt_key()))
+        touch(conn,cid,room_id)
+        audit(conn,cid,"fill_official_dce",draft["id"])
+        return draft
+
+
 def draft_at(conn, cid, room_id, draft_id):
     return one(conn, "SELECT * FROM bidprep.generated_documents WHERE company_id=%s AND room_id=%s AND id=%s", (cid, room_id, draft_id))
 
@@ -704,10 +803,19 @@ def draft_download(room_id: UUID, draft_id: UUID, format: Literal["pdf","docx"] 
     with tenant(cid) as conn:
         draft = draft_at(conn, cid, room_id, draft_id)
         audit(conn, cid, "download_draft", draft_id)
+        if draft["official_filename"]:
+            if format!="docx":
+                raise HTTPException(422,"Le modèle officiel est fourni dans son format Word.")
+            return attachment(official_content(conn,draft), "brouillon-" + draft["official_filename"][:120],draft["official_media_type"])
         lines = draft_lines(draft)
         name = f"version-{draft['version']}-non-signee.{format}"
         return attachment(docx(lines) if format == "docx" else pdf("Document de préparation", lines), name,
                           DOCX if format == "docx" else "application/pdf")
+
+
+def official_content(conn,draft):
+    return bytes(conn.execute("SELECT pgp_sym_decrypt_bytea(%s,%s) AS payload",
+                              (draft["official_encrypted_content"],encrypt_key())).fetchone()["payload"])
 
 
 @router.get("/suppliers")
@@ -1095,7 +1203,14 @@ def export_pack(room_id: UUID, key: KEY, company=Depends(access)):
             manifest["pieces"].append({"filename":name,"source":line["source"],"acquisition":"Fiche fournie par l’entreprise"})
         for draft in data["drafts"]:
             name=f"brouillons/document-non-signe-{draft['id']}.docx"
-            entries.append((name,docx(draft_lines(draft))))
+            if draft["official_filename"]:
+                content=official_content(conn,draft_at(conn,cid,room_id,draft["id"]))
+            else:
+                content=docx(draft_lines(draft))
+            used += len(content)
+            if used > limit("PACK_MIB",40)*1024*1024:
+                raise HTTPException(413,"Le dossier dépasse la taille d’export autorisée.")
+            entries.append((name,content))
             manifest["drafts"].append({"filename":name,"source":draft["provenance"],"reviewed":bool(draft["approved_at"])})
         entries.extend([
             ("manifest.json",json.dumps(manifest,ensure_ascii=False,indent=2)),

@@ -7,6 +7,7 @@ from psycopg.types.json import Jsonb
 
 from app import db
 import bidprep_channels
+import bidprep_storage
 from bidprep_api import enabled, entitled, lock_company, tenant
 from bidprep_rules import CASABLANCA
 
@@ -83,6 +84,7 @@ def purge_superseded(cid, days):
                        AND newer.document_id=v.document_id AND newer.version>v.version)
             AND NOT EXISTS(SELECT 1 FROM bidprep.preparation_items i WHERE i.company_id=v.company_id AND i.document_version_id=v.id)
             AND NOT EXISTS(SELECT 1 FROM bidprep.supplier_quotes q WHERE q.company_id=v.company_id AND q.document_version_id=v.id)
+            AND NOT EXISTS(SELECT 1 FROM bidprep.price_lines p WHERE p.company_id=v.company_id AND p.technical_version_id=v.id)
             RETURNING id""",(cid,days)).fetchall()
         for row in rows:
             conn.execute("INSERT INTO bidprep.audit_events(company_id,target_id,action) VALUES(%s,%s,'expire_version')",(cid,row["id"]))
@@ -140,6 +142,9 @@ def tick():
         if entitled(company):
             try:
                 alerts_for_company(company["id"],now)
+                if bidprep_storage.configured():
+                    with tenant(company["id"]) as conn:
+                        bidprep_storage.flush_cleanup(conn,company["id"])
                 deliver_company_alerts(company,now)
                 if purge:
                     purge_superseded(company["id"],retention)
