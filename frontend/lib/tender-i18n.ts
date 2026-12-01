@@ -1,6 +1,6 @@
 export const verdictLabels = {
-  fr: { go: "À préparer", study: "À étudier", nogo: "À écarter", pending: "À confirmer" },
-  ar: { go: "جاهز للتحضير", study: "قيد الدراسة", nogo: "يُستبعد", pending: "في انتظار التحقق" },
+  fr: { go: "À préparer", study: "À étudier", nogo: "À écarter", pending: "À confirmer", outside: "Hors secteur" },
+  ar: { go: "جاهز للتحضير", study: "قيد الدراسة", nogo: "يُستبعد", pending: "في انتظار التحقق", outside: "خارج القطاع" },
 };
 
 export const followingLabels = {

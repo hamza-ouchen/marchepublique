@@ -264,7 +264,7 @@ def test_saving_profile_recalculates_with_the_updated_company_profile(monkeypatc
     monkeypatch.setattr(api.db, "get_company", lambda _: saved)
     monkeypatch.setattr(api, "recalculer_decisions", recalculate)
     profile = api.patch_profile(api.ProfilePatch(max_guarantee=0, budget_max=700_000,
-                                                  certifications=["ISO 9001"]), company)
+                                                  certifications=["ISO 9001"]), api.Response(), company)
     assert len(recalculations) == 1
     for field in ("max_guarantee", "budget_max", "certifications"):
         assert recalculations[0][field] == profile[field]

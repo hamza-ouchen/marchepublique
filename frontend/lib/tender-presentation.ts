@@ -6,6 +6,16 @@ export function opportunityHref(reference: string): string {
   return `/offres?reference=${encodeURIComponent(reference)}`;
 }
 
+export function tenderDecision(offer: Opportunity) {
+  if (offer.lots?.length && offer.lots.every(lot => lot.sector_status === "outside_sector")) {
+    return { state: "outside", score: null } as const;
+  }
+  if ((offer.multi_lot && offer.best_lot == null) || offer.match_score == null) {
+    return { state: "pending", score: null } as const;
+  }
+  return { state: offer.verdict, score: offer.match_score };
+}
+
 export function sourceHref(reference: string, filename: string, pages?: string | number | null) {
   const params = new URLSearchParams({ reference, filename });
   const page = String(pages ?? "").match(/^(?:p(?:ages?)?\.?\s*)?([1-9]\d*)\b/i);

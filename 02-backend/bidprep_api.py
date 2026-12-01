@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import binascii
 from contextlib import contextmanager
+from collections import Counter
 from datetime import date, time
 from decimal import Decimal
 import json
@@ -19,13 +20,16 @@ from fastapi.routing import APIRoute
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from requests import RequestException
 
-from app import db
+from app import config, db
 import bidprep_channels
+import bidprep_review
 import bidprep_storage
+import bidprep_supplier_discovery
 from bidprep_files import DOCX, MAX_FILE, bounded_pdf_rows, docx, intake, pdf, safe_filename, spreadsheet_rows, xlsx, zip_entries
 from bidprep_forms import fill_word, model_candidates
-from bidprep_rules import document_status, preparation_audit, price_totals, requirements, schedule, today
+from bidprep_rules import compare_supplier_offers, document_status, preparation_audit, price_totals, requirements, schedule, today
 
 class PreparationRoute(APIRoute):
     def get_route_handler(self):
@@ -253,17 +257,44 @@ class Quote(Body):
     lines: list[QuoteLine] = Field(min_length=1, max_length=250)
 
 
+class QuoteImport(Body):
+    version_id: UUID
+    contact_id: UUID
+    currency: str = Field(pattern=r"^[A-Z]{3}$")
+    expires_on: date | None = None
+    lead_days: int | None = Field(default=None, ge=0, le=3000)
+
+
+class QuoteConfirmation(Body):
+    conformity: Literal["conforming", "nonconforming"]
+
+
 class Draft(Body):
     item_id: UUID
     kind: Literal["technical_memo", "company_identification"]
     team: str | None = Field(default=None, max_length=2500)
     equipment: str | None = Field(default=None, max_length=2500)
+    methodology: str | None = Field(default=None, max_length=2500)
+    planning: str | None = Field(default=None, max_length=2500)
+    quality: str | None = Field(default=None, max_length=2500)
+    references: str | None = Field(default=None, max_length=2500)
 
 
 class OfficialDraft(Body):
     item_id: UUID
     filename: str = Field(min_length=1,max_length=500)
     individual_company: Literal[True]
+
+
+class ReviewRequest(Body):
+    use_ai: bool = False
+    language: Literal["fr", "ar"] = "fr"
+
+
+class MemoRewrite(Body):
+    language: Literal["fr", "ar"] = "fr"
+    sections: dict[Literal["team", "equipment", "methodology", "planning", "quality", "references"],
+                   Annotated[str, Field(min_length=1, max_length=2500)]] = Field(min_length=1, max_length=6)
 
 
 class Preference(Body):
@@ -277,7 +308,9 @@ class Preference(Body):
 
 @router.get("/capabilities")
 def capabilities(company=Depends(session)):
-    return {"enabled": entitled(company), "max_file_bytes": MAX_FILE, "rfq_email": bidprep_channels.available()}
+    return {"enabled": entitled(company), "max_file_bytes": MAX_FILE, "rfq_email": bidprep_channels.available(),
+            "document_ai": entitled(company) and config.llm_ready(),
+            "supplier_discovery": entitled(company) and bidprep_supplier_discovery.search_enabled()}
 
 
 @router.get("/vault")
@@ -311,7 +344,13 @@ def upload(body: Upload, company=Depends(access)):
     filename, media_type, digest, state = intake(body.filename, content)
     with tenant(cid) as conn:
         lock_company(conn, cid)
-        return save_upload(conn, cid, body, filename, media_type, digest, state, content, key)
+        version = save_upload(conn, cid, body, filename, media_type, digest, state, content, key)
+    if state == "clean":
+        version["review"] = bidprep_review.review(
+            bidprep_review.read_sections(filename, content), language="fr", use_ai=False,
+            validity=document_status({**body.model_dump(), "scan_status": state}, today()),
+        )
+    return version
 
 
 def save_upload(conn, cid, body, filename, media_type, digest, state, content, key):
@@ -379,6 +418,19 @@ def clean_binary(conn, cid, version_id, key):
     if sha256(content).hexdigest() != row["sha256"]:
         raise HTTPException(503,"Contrôle d’intégrité du coffre en échec.")
     return {"filename":row["filename"],"media_type":row["media_type"],"content":content}
+
+
+@router.post("/vault/versions/{version_id}/review")
+def review_vault_document(version_id: UUID, body: ReviewRequest, company=Depends(access)):
+    cid = company["id"]
+    with tenant(cid) as conn:
+        version = clean_binary(conn, cid, version_id, encrypt_key())
+        metadata = one(conn, """SELECT issue_date,expiry_date,expiry_not_applicable,scan_status
+            FROM bidprep.document_versions WHERE company_id=%s AND id=%s""", (cid, version_id))
+        audit(conn, cid, "review_vault_content", version_id)
+    sections = bidprep_review.read_sections(version["filename"], bytes(version["content"]))
+    return bidprep_review.review(sections, language=body.language, use_ai=body.use_ai,
+                                 validity=document_status(metadata, today()))
 
 
 @router.post("/vault/versions/{version_id}/download-link")
@@ -510,6 +562,18 @@ def open_room(body: OpenRoom, company=Depends(access)):
                  VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
                          (cid, room["id"], line["number"], line["designation"], line["quantity"], Jsonb(line["source"])))
         return room_data(conn, cid, room["id"])
+
+
+@router.get("/rooms")
+def find_room(reference: str = Query(min_length=1, max_length=512),
+              lot: int = Query(0, ge=0, le=999), company=Depends(access)):
+    cid = company["id"]
+    with tenant(cid) as conn:
+        existing = conn.execute(
+            "SELECT id FROM bidprep.preparation_rooms WHERE company_id=%s AND reference=%s AND lot=%s",
+            (cid, reference, lot),
+        ).fetchone()
+        return room_data(conn, cid, existing["id"]) if existing else None
 
 
 @router.get("/rooms/{room_id}")
@@ -690,18 +754,47 @@ def create_draft(room_id: UUID, body: Draft, company=Depends(access)):
             raise HTTPException(409, "Utilisez en priorité le modèle du DCE, puis joignez-le à la checklist.")
         fields = {"Entreprise": company.get("name"), "Consultation": room["reference"]}
         source = {"Entreprise": {"profile": "name"}, "Consultation": item["source"]}
+        if room["title"] and room["title"] != room["reference"]:
+            fields["Objet"] = room["title"]
+            source["Objet"] = {"reference": room["reference"], "lot": room["lot"] or None}
         if room["lot"]:
             fields["Lot"] = room["lot"]
             source["Lot"] = item["source"]
         if body.kind == "technical_memo":
-            fields.update({"Moyens humains": body.team, "Moyens techniques": body.equipment})
-            source.update({"Moyens humains": {"entry": "team"}, "Moyens techniques": {"entry": "equipment"}})
+            sections = {
+                "Moyens humains": "team", "Moyens techniques": "equipment",
+                "Organisation et méthode": "methodology", "Étapes et délais": "planning",
+                "Contrôles et réception": "quality", "Références et annexes": "references",
+            }
+            fields.update({label: getattr(body, key) for label, key in sections.items()})
+            source.update({label: {"entry": key} for label, key in sections.items()})
+            missing = [label for label in ("Entreprise", "Moyens humains", "Moyens techniques") if not fields[label]]
+            parts = ["# Note sur les moyens humains et techniques", "## Identification de la consultation"]
+            parts.extend(f"{label} — {value or '[À renseigner]'}" for label, value in fields.items() if label not in sections)
+            parts += ["## Exigence du dossier", item["requirement"]]
+            locator = item["source"] or {}
+            citation = " — ".join(str(locator[key]) for key in ("filename", "article", "pages") if locator.get(key))
+            if citation:
+                parts.append(citation)
+            for label in sections:
+                value = fields[label]
+                if value or label in missing:
+                    parts.extend([f"## {label}", value or "[À renseigner]"])
         else:
-            for label, key in (("ICE", "ice"), ("Registre de commerce", "rc"), ("Identifiant fiscal", "if_fiscal")):
+            for label, key in (("ICE", "ice"), ("Registre de commerce", "rc"), ("Identifiant fiscal", "if_fiscal"),
+                               ("Adresse du siège", "address"), ("Affiliation CNSS", "cnss_number")):
                 fields[label] = company.get(key)
                 source[label] = {"profile": key}
-        missing = [key for key, value in fields.items() if not value]
-        content = "\n".join(f"{label} — {value if value else '________________ [Manquant]'}" for label, value in fields.items())
+            missing = [label for label in ("Entreprise", "ICE", "Registre de commerce", "Identifiant fiscal") if not fields[label]]
+            parts = ["# Fiche d’identification de l’entreprise", "## Consultation"]
+            parts.extend(f"{label} — {fields[label]}" for label in ("Consultation", "Objet", "Lot") if fields.get(label))
+            parts.append("## Identité et immatriculation")
+            parts.extend(f"{label} — {value or '[À renseigner]'}" for label, value in fields.items()
+                         if label not in ("Consultation", "Objet", "Lot") and (value or label in missing))
+        parts += ["## Validation par l’entreprise", "Fait à ______________________________  Le __________________",
+                  "Nom et qualité du signataire __________________________________________",
+                  "", "", "Signature et cachet de l’entreprise"]
+        content = "\n".join(parts)
         draft = one(conn, """INSERT INTO bidprep.generated_documents
                 (company_id,room_id,item_id,document_kind,version,fields,provenance,text_content,missing)
               VALUES(%s,%s,%s,%s,(SELECT COALESCE(max(version),0)+1 FROM bidprep.generated_documents
@@ -764,6 +857,29 @@ def draft_at(conn, cid, room_id, draft_id):
     return one(conn, "SELECT * FROM bidprep.generated_documents WHERE company_id=%s AND room_id=%s AND id=%s", (cid, room_id, draft_id))
 
 
+@router.post("/rooms/{room_id}/drafts/rewrite")
+def suggest_memo(room_id: UUID, body: MemoRewrite, company=Depends(access)):
+    cid = company["id"]
+    with tenant(cid) as conn:
+        room_row(conn, cid, room_id)
+        audit(conn, cid, "suggest_memo_wording", room_id)
+    result = bidprep_review.rewrite_sections(body.sections, body.language)
+    if result is None:
+        raise HTTPException(503, "La reformulation n’est pas disponible. Vos champs sont conservés.")
+    return {"sections": result}
+
+
+@router.post("/rooms/{room_id}/drafts/{draft_id}/review")
+def review_draft(room_id: UUID, draft_id: UUID, body: ReviewRequest, company=Depends(access)):
+    cid = company["id"]
+    with tenant(cid) as conn:
+        draft = draft_at(conn, cid, room_id, draft_id)
+        content = official_content(conn, draft) if draft["official_filename"] else docx(draft_lines(draft), structured=True)
+        audit(conn, cid, "review_draft_content", draft_id)
+    sections = bidprep_review.read_sections(draft["official_filename"] or "brouillon.docx", content)
+    return bidprep_review.review(sections, language=body.language, use_ai=body.use_ai, missing=draft["missing"])
+
+
 @router.get("/rooms/{room_id}/drafts/{draft_id}/diff")
 def draft_diff(room_id: UUID, draft_id: UUID, company=Depends(access)):
     cid = company["id"]
@@ -809,7 +925,8 @@ def draft_download(room_id: UUID, draft_id: UUID, format: Literal["pdf","docx"] 
             return attachment(official_content(conn,draft), "brouillon-" + draft["official_filename"][:120],draft["official_media_type"])
         lines = draft_lines(draft)
         name = f"version-{draft['version']}-non-signee.{format}"
-        return attachment(docx(lines) if format == "docx" else pdf("Document de préparation", lines), name,
+        return attachment(docx(lines, structured=True) if format == "docx" else
+                          pdf("Document de préparation", [line.removeprefix("## ").removeprefix("# ") for line in lines]), name,
                           DOCX if format == "docx" else "application/pdf")
 
 
@@ -825,6 +942,31 @@ def suppliers(offset: int = Query(0, ge=0), size: int = Query(30,ge=1,le=100), c
         return conn.execute("""SELECT s.*,c.id AS contact_id,c.email,c.phone,c.whatsapp_opt_in,c.opted_out_at,c.purpose_note
            FROM bidprep.suppliers s LEFT JOIN bidprep.supplier_contacts c ON c.company_id=s.company_id AND c.supplier_id=s.id
            WHERE s.company_id=%s AND s.deleted_at IS NULL ORDER BY s.name,s.id LIMIT %s OFFSET %s""", (cid,size,offset)).fetchall()
+
+
+class SupplierSearch(Body):
+    category: str = Field(min_length=3, max_length=100, pattern=r"^[^@\r\n<>/]+$")
+    city: Literal["Casablanca", "Rabat", "Tanger", "Marrakech", "Agadir", "Fès", "Meknès", "Oujda"]
+    language: Literal["fr", "ar"] = "fr"
+
+
+@router.post("/suppliers/discover")
+def search_suppliers(body: SupplierSearch, company=Depends(access)):
+    if not bidprep_supplier_discovery.search_enabled():
+        raise HTTPException(503, "La recherche web des fournisseurs n’est pas activée.")
+    cid = company["id"]
+    with tenant(cid) as conn:
+        lock_company(conn, cid)
+        used = conn.execute("""SELECT count(*) AS used FROM bidprep.audit_events
+            WHERE company_id=%s AND action='supplier_web_search' AND created_at>now()-interval '1 day'""",
+                            (cid,)).fetchone()["used"]
+        if used >= limit("SUPPLIER_SEARCH_PER_DAY", 8):
+            raise HTTPException(429, "Limite de recherche web atteinte. Utilisez votre répertoire ou réessayez demain.")
+        audit(conn, cid, "supplier_web_search")
+    try:
+        return bidprep_supplier_discovery.discover_suppliers(body.category, body.city, body.language)
+    except (RequestException, ValueError, KeyError, TypeError) as error:
+        raise HTTPException(502, "La recherche web a échoué. Réessayez ou utilisez votre répertoire.") from error
 
 
 def create_supplier(conn, cid, body):
@@ -967,7 +1109,9 @@ def rfq_data(conn,cid,rfq_id):
                 recipient["email_link"] = "mailto:" + quote(recipient["email"], safe="@") + "?subject=" + quote(label) + "&body=" + quote("\n".join(summary))
             if recipient["phone"] and recipient["whatsapp_opt_in"]:
                 recipient["whatsapp_link"] = "https://wa.me/" + recipient["phone"][1:] + "?text=" + quote("\n".join(summary))
-    return {"rfq":rfq,"lines":lines,"recipients":recipients,"quotes":[decimals(row) for row in quotes],"text":"\n".join(summary)}
+    comparison = compare_supplier_offers(quotes, lines, today())
+    return {"rfq":rfq,"lines":lines,"recipients":recipients,"quotes":[decimals(row) for row in quotes],
+            "comparison":comparison,"text":"\n".join(summary)}
 
 
 @router.get("/rfqs/{rfq_id}")
@@ -1075,13 +1219,39 @@ def quote_supplier(rfq_id: UUID, body: Quote, company=Depends(access)):
         return row
 
 
+@router.post("/rfqs/{rfq_id}/quotes/import", status_code=201)
+def import_supplier_quote(rfq_id: UUID, body: QuoteImport, company=Depends(access)):
+    preview = preview_quotes(rfq_id, SpreadsheetPreview(version_id=body.version_id), company)
+    with tenant(company["id"]) as conn:
+        lines = conn.execute("""SELECT price_line_id,snapshot->>'number' AS number FROM bidprep.rfq_lines
+            WHERE company_id=%s AND rfq_id=%s""", (company["id"], rfq_id)).fetchall()
+    line_by_article = {row["number"]: row["price_line_id"] for row in lines}
+    counts = Counter(row.get("Article", "").strip() for row in preview["rows"])
+    suggestions = []
+    for row in preview["rows"]:
+        number = row.get("Article", "").strip()
+        price = row.get("Prix unitaire HT", "").strip().replace(",", ".")
+        if counts[number] != 1 or number not in line_by_article or not re.fullmatch(r"\d{1,12}(?:\.\d{1,4})?", price):
+            continue
+        page = row.get("Page") if preview["source"]["filename"].lower().endswith(".pdf") else None
+        suggestions.append(QuoteLine(line_id=line_by_article[number], unit_cost=Decimal(price), page=page))
+    if not suggestions:
+        raise HTTPException(422, "Aucune ligne ne correspond sans ambiguïté aux articles demandés.")
+    result = quote_supplier(rfq_id, Quote(contact_id=body.contact_id, document_version_id=body.version_id,
+                            currency=body.currency, expires_on=body.expires_on, lead_days=body.lead_days,
+                            lines=suggestions), company)
+    return {**result, "imported": len(suggestions), "unmatched": len(preview["rows"]) - len(suggestions)}
+
+
 @router.post("/rfqs/{rfq_id}/quotes/{quote_id}/lines/{line_id}/confirm")
-def confirm_quote_line(rfq_id: UUID, quote_id: UUID, line_id: UUID, company=Depends(access)):
+def confirm_quote_line(rfq_id: UUID, quote_id: UUID, line_id: UUID, body: QuoteConfirmation | None = None,
+                       company=Depends(access)):
     cid = company["id"]
     with tenant(cid) as conn:
         one(conn,"SELECT id FROM bidprep.supplier_quotes WHERE company_id=%s AND rfq_id=%s AND id=%s",(cid,rfq_id,quote_id))
-        one(conn,"""UPDATE bidprep.quote_lines SET confirmed_at=COALESCE(confirmed_at,now())
-                   WHERE company_id=%s AND quote_id=%s AND price_line_id=%s RETURNING price_line_id""",(cid,quote_id,line_id))
+        one(conn,"""UPDATE bidprep.quote_lines SET confirmed_at=now(),conformity=COALESCE(%s,conformity)
+                   WHERE company_id=%s AND quote_id=%s AND price_line_id=%s RETURNING price_line_id""",
+            (body.conformity if body else None,cid,quote_id,line_id))
         audit(conn,cid,"confirm_quote_line",line_id)
         return {"confirmed":True}
 
@@ -1206,7 +1376,7 @@ def export_pack(room_id: UUID, key: KEY, company=Depends(access)):
             if draft["official_filename"]:
                 content=official_content(conn,draft_at(conn,cid,room_id,draft["id"]))
             else:
-                content=docx(draft_lines(draft))
+                content=docx(draft_lines(draft), structured=True)
             used += len(content)
             if used > limit("PACK_MIB",40)*1024*1024:
                 raise HTTPException(413,"Le dossier dépasse la taille d’export autorisée.")

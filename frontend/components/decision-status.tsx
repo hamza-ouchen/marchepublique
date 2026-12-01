@@ -4,8 +4,10 @@ import type { Lang, Opportunity } from "@/lib/types";
 
 type State = "ok" | "unknown" | "outside";
 const copy = {
-  fr: { budget: "Budget", guarantee: "Caution", qualification: "Qualifications", ok: "OK", unknown: "À vérifier", outside: "Hors cible" },
-  ar: { budget: "الميزانية", guarantee: "الضمان", qualification: "المؤهلات", ok: "مطابق", unknown: "للتحقق", outside: "خارج النطاق" },
+  fr: { budget: "Budget", guarantee: "Caution", qualification: "Qualifications", ok: "OK", unknown: "À vérifier", outside: "Hors cible",
+    technical: "Dossier technique · Note requise", references: "Références · Attestations à réunir", missing: "Exigences non couvertes", profile: "Profil à compléter", document: "Exigences non établies" },
+  ar: { budget: "الميزانية", guarantee: "الضمان", qualification: "المؤهلات", ok: "مطابق", unknown: "للتحقق", outside: "خارج النطاق",
+    technical: "الملف التقني · مذكرة مطلوبة", references: "المراجع · شهادات مطلوبة", missing: "متطلبات غير مستوفاة", profile: "الملف يحتاج إلى استكمال", document: "المتطلبات غير محددة" },
 };
 
 const clockListeners = new Set<() => void>();
@@ -31,13 +33,17 @@ export function DecisionStatuses({ offer, lang }: { offer: Opportunity; lang: La
   const budget = review?.budget_status ?? offer.budget_status;
   const guarantee = review?.guarantee_status ?? offer.guarantee_status;
   const qualification = review?.qualification_status;
-  const entries: [string, State][] = [
+  const entries: [string, State, string?][] = [
     [text.budget, budget === "within" ? "ok" : budget === "above" || budget === "below" ? "outside" : "unknown"],
     [text.guarantee, guarantee === "within" || guarantee === "not_required" ? "ok" : guarantee === "above" ? "outside" : "unknown"],
-    [text.qualification, qualification === "covered" ? "ok" : qualification === "missing" ? "outside" : "unknown"],
+    [text.qualification, qualification === "covered" ? "ok" : qualification === "missing" ? "outside" : "unknown",
+      qualification === "technical_required" ? text.technical : qualification === "references_required" ? text.references
+        : qualification === "missing" ? `${text.qualification} · ${text.missing}`
+        : qualification === "profile_unknown" ? `${text.qualification} · ${text.profile}`
+          : qualification === "document_unknown" ? `${text.qualification} · ${text.document}` : undefined],
   ];
-  return <ul className="decision-statuses">{entries.map(([label, state]) => (
-    <li key={label} data-state={state}><span aria-hidden="true">{state === "ok" ? "✓" : state === "outside" ? "×" : "?"}</span> {label} · {text[state]}</li>
+  return <ul className="decision-statuses">{entries.map(([label, state, detail]) => (
+    <li key={label} data-state={state}><span aria-hidden="true">{state === "ok" ? "✓" : state === "outside" ? "×" : "?"}</span> {detail ?? `${label} · ${text[state]}`}</li>
   ))}</ul>;
 }
 

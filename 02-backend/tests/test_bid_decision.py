@@ -25,3 +25,32 @@ def test_zero_capacity_is_distinct_from_unknown_and_exempt():
     assert lot_financial_status(lot, {"max_guarantee": 0})["guarantee_status"] == "above"
     assert lot_financial_status(lot, {})["guarantee_status"] == "capacity_unknown"
     assert lot_financial_status({**lot, "guarantee_mad": 0}, {"max_guarantee": 0})["guarantee_status"] == "not_required"
+from opportunity_requirements import delay_penalty
+
+
+def test_delay_penalty_extracts_only_documented_terms():
+    text = (
+        "Application de l’article 65 du CCAG-Travaux. Si le retard affecte le délai global du marché, "
+        "il sera appliqué au fournisseur une pénalité par jour calendaire de retard de 1 /‰ du montant du marché. "
+        "Le montant cumulé des pénalités est plafonné à huit pour cent 8% du montant du marché. "
+        "Lorsque le plafond des pénalités est atteint, l’autorité compétente est en droit de résilier le marché."
+    )
+    assert delay_penalty(text) == {
+        "daily_rate": 1, "daily_unit": "‰", "calendar_days": True, "contract_amount": True,
+        "cap_percent": 8, "global_delay_only": True, "termination_at_cap": True,
+    }
+    unknown = delay_penalty("Les pénalités éventuelles sont régies par le CCAG, article 65.")
+    assert unknown["daily_rate"] is None and unknown["cap_percent"] is None
+
+
+def test_concierge_uses_authenticated_company_when_client_omits_company(monkeypatch):
+    import dashboard_api
+    from fastapi import HTTPException
+    import pytest
+
+    monkeypatch.setattr(dashboard_api, "repondre", lambda message, company, date: {"texte": company})
+    monkeypatch.setattr(dashboard_api, "trace", lambda *args: None)
+    assert dashboard_api.chat("Question", scope="company-a")["texte"] == "company-a"
+    with pytest.raises(HTTPException) as exc:
+        dashboard_api.chat("Question", company_id="company-b", scope="company-a")
+    assert exc.value.status_code == 403

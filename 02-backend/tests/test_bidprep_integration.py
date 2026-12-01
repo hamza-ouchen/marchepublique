@@ -81,6 +81,9 @@ def test_isolation_approval_quotes_and_export(monkeypatch, tmp_path):
               "expiry_date":(day+timedelta(days=14)).isoformat(),"filename":"faux.pdf",
               "content_base64":base64.b64encode(b"%PDF-1.4\nSynthetic fixture").decode()}
         doc=check("POST","/vault",json=body).json()
+        review_url=f"/vault/versions/{doc['id']}/review"
+        assert send("POST",review_url,hb,json={}).status_code==404
+        assert check("POST",review_url,json={}).json()["ai_status"]=="not_requested"
         assert check("GET","/vault",hb).json()["documents"]==[]
         document_route=f"/vault/versions/{doc['id']}/download"
         assert send("POST",document_route+"-link",hb).status_code==404
@@ -94,8 +97,13 @@ def test_isolation_approval_quotes_and_export(monkeypatch, tmp_path):
         assert len(objects)==1 and b"%PDF" not in objects[0].read_bytes()
         check("POST","/vault",json={**body,"document_id":doc["document_id"]})
         assert send("POST","/vault",hb,json={**body,"document_id":doc["document_id"]}).status_code==404
+        lookup = {"reference": reference, "lot": 0}
+        assert check("GET", "/rooms", params=lookup).json() is None
         room=check("POST","/rooms",json={"reference":reference}).json()
         room_id=room["room"]["id"]
+        assert check("GET", "/rooms", params=lookup).json()["room"]["id"] == room_id
+        assert check("GET", "/rooms", hb, params=lookup).json() is None
+        assert check("GET", "/rooms", params={**lookup, "lot": 2}).json() is None
         route=f"/rooms/{room_id}"
         assert send("GET",route,hb).status_code==404
         opening={"opening_date":(day+timedelta(days=11)).isoformat(),"filename":"RC.pdf","page":1}
@@ -114,6 +122,9 @@ def test_isolation_approval_quotes_and_export(monkeypatch, tmp_path):
         assert send("PATCH",route+"/items/"+item["id"],hb,json={"stage":"submission"}).status_code==404
         check("PATCH",route+"/items/"+item["id"],json={"stage":"submission","document_version_id":doc["id"],"confirmation":"reviewed"})
         draft=check("POST",route+"/drafts",json={"item_id":item["id"],"kind":"technical_memo","team":"Équipe QA","equipment":"Équipement QA"}).json()
+        review_url=route+f"/drafts/{draft['id']}/review"
+        assert send("POST",review_url,hb,json={}).status_code==404
+        assert check("POST",review_url,json={}).json()["readable_sections"]>8
         assert send("POST",route+f"/drafts/{draft['id']}/approve",hb).status_code==404
         check("POST",route+f"/drafts/{draft['id']}/approve")
         assert check("GET",route+f"/drafts/{draft['id']}/download").content.startswith(b"PK")
@@ -144,6 +155,15 @@ def test_isolation_approval_quotes_and_export(monkeypatch, tmp_path):
         assert send("POST",qroute,hb).status_code==404
         check("POST",qroute)
         assert check("GET",rroute).json()["quotes"][0]["lowest"]
+        supplier_file=check("POST","/vault",json={**body,"filename":"devis.xlsx","content_base64":base64.b64encode(
+            xlsx([["Article","Prix unitaire HT"],["1","21.50"],["2","999"]])).decode()}).json()
+        supplier_import={"version_id":supplier_file["id"],"contact_id":contact,"currency":"MAD","expires_on":due}
+        assert send("POST",rroute+"/quotes/import",hb,json=supplier_import).status_code==404
+        result=check("POST",rroute+"/quotes/import",json=supplier_import).json()
+        assert (result["imported"],result["unmatched"])==(1,1)
+        assert [row["id"] for row in check("GET",rroute).json()["comparison"]]==[quote["id"]]
+        check("POST",rroute+f"/quotes/{result['id']}/lines/{line['id']}/confirm",json={"conformity":"conforming"})
+        assert [row["id"] for row in check("GET",rroute).json()["comparison"]]==[quote["id"],result["id"]]
         cost_route=qroute.removesuffix("/confirm")+"/use-cost"
         assert send("POST",cost_route,hb).status_code==404
         assert check("POST",cost_route).json()["unit_cost"]=="15.2500"

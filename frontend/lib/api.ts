@@ -1,11 +1,14 @@
 import type {
   ChatResponse,
+  CompanyDocument,
+  CompanyDocumentDetails,
   CompanyProfile,
   DashboardResponse,
   OpportunityDetail,
   Status,
 } from "./types";
 import { clearAuth, getAuth } from "../app/lib";
+import { loginHref } from "./session-destination";
 
 // Vide = même origine (le rewrite Next /api/* -> FastAPI). En local on peut
 // aussi viser directement http://127.0.0.1:8000 via .env.local.
@@ -31,13 +34,13 @@ async function request<T>(
     let detail = `Erreur ${response.status}`;
     try {
       const body = (await response.json()) as { detail?: string };
-      if (body.detail) detail = body.detail;
+      if (typeof body.detail === "string") detail = body.detail;
     } catch {
       // réseau / HTML
     }
     throw new Error(detail);
   }
-  return (await response.json()) as T;
+  return response.status === 204 ? undefined as T : (await response.json()) as T;
 }
 
 function authorization(): Record<string, string> {
@@ -48,8 +51,7 @@ function authorization(): Record<string, string> {
 function handleUnauthorized() {
   clearAuth();
   if (typeof window !== "undefined" && window.location.pathname !== "/login") {
-    const query = window.location.pathname === "/source" ? window.location.search : "";
-    window.location.replace("/login" + (query ? "?source=" + encodeURIComponent(query) : ""));
+    window.location.replace(loginHref(window.location.pathname, window.location.search));
   }
 }
 
@@ -91,11 +93,37 @@ export const api = {
     return fetchFile(`/api/opportunity-archive${params({ reference, filename })}`, "POST", signal);
   },
   profile() {
-    return request<CompanyProfile>("/api/profile");
+    return request<CompanyProfile>("/api/profile", { cache: "no-store" });
+  },
+
+  sectors() {
+    return request<{ code: string; label_fr: string; label_ar: string }[]>("/api/sectors");
   },
 
   updateProfile(profile: Partial<CompanyProfile>) {
     return request<CompanyProfile>("/api/profile", { method: "PATCH", body: JSON.stringify(profile) });
+  },
+
+  profileDocuments() {
+    return request<CompanyDocument[]>("/api/profile/documents", { cache: "no-store" });
+  },
+
+  uploadProfileDocument(document: CompanyDocumentDetails & { filename: string; content_base64: string }) {
+    return request<CompanyDocument>("/api/profile/documents", { method: "POST", body: JSON.stringify(document) });
+  },
+
+  updateProfileDocument(digest: string, details: CompanyDocumentDetails) {
+    return request<CompanyDocument>(`/api/profile/documents/${encodeURIComponent(digest)}`, {
+      method: "PATCH", body: JSON.stringify(details),
+    });
+  },
+
+  downloadProfileDocument(document: CompanyDocument) {
+    return download(`/api/profile/documents/${encodeURIComponent(document.sha256)}`, document.filename);
+  },
+
+  deleteProfileDocument(digest: string) {
+    return request<void>(`/api/profile/documents/${encodeURIComponent(digest)}`, { method: "DELETE" });
   },
 
   opportunityDocument(reference: string) {
@@ -122,7 +150,7 @@ export const api = {
     );
   },
 
-  chat(message: string, companyId = COMPANY_ID, date?: string) {
+  chat(message: string, companyId?: string, date?: string) {
     return request<ChatResponse>(
       `/api/chat${params({ message, company_id: companyId, date })}`,
       { method: "POST" },

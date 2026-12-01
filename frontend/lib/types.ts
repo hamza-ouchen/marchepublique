@@ -1,6 +1,6 @@
 export type Lang = "fr" | "ar";
 export type ReviewFocus = "lot_scope" | "guarantee_limit" | "blocking" | "budget_limit" | "guarantee_document" |
-  "guarantee_profile" | "qualifications" | "quantities" | "checklist" | "prepare" | "costing";
+  "guarantee_profile" | "qualifications" | "technical_proof" | "quantities" | "checklist" | "prepare" | "costing";
 export type Verdict = "go" | "study" | "nogo";
 export type Status = "study" | "prep" | "submitted" | "lost";
 
@@ -16,6 +16,25 @@ export type CompanyProfile = {
   certifications: string[];
   qualification: string | null;
   experience_years: number | null;
+  ice?: string | null;
+  rc?: string | null;
+  if_fiscal?: string | null;
+  cnss_number?: string | null;
+};
+
+export type CompanyDocumentType = "cnss" | "fiscal" | "rc" | "ice" | "qualification" |
+  "certification" | "reference" | "authority" | "financial" | "insurance" | "other";
+
+export type CompanyDocumentDetails = {
+  document_type: CompanyDocumentType;
+  issued_on: string | null;
+  expires_on: string | null;
+};
+
+export type CompanyDocument = CompanyDocumentDetails & {
+  sha256: string;
+  filename: string;
+  uploaded_at: string;
 };
 
 export type Breakdown = {
@@ -114,6 +133,15 @@ export type OpportunityAction = {
   title: string;
   action: string;
   excerpt?: string;
+  penalty?: {
+    daily_rate: number | null;
+    daily_unit: "‰" | "%" | null;
+    cap_percent: number | null;
+    calendar_days: boolean;
+    contract_amount: boolean;
+    global_delay_only: boolean;
+    termination_at_cap: boolean;
+  };
   source: {
     reference: string;
     url?: string | null;

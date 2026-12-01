@@ -85,3 +85,14 @@ def test_stored_original_bypasses_zip_and_a_hash_mismatch_falls_back(monkeypatch
     record["sha256"] = "unexpected digest"
     assert opportunity_archive.load_dce_piece("REF", None, "RC.pdf")[0] == b"%PDF-1.7 zip fallback"
     assert calls == [("REF", None)]
+
+
+def test_local_archive_piece_requires_matching_consultation_and_digest(monkeypatch, tmp_path):
+    original = b"%PDF-1.7 archived regulation"
+    with ZipFile(tmp_path / "1063546_t5y.zip", "w") as archive:
+        archive.writestr("RC.pdf", original)
+    monkeypatch.setattr(opportunity_archive, "_LOCAL_ZIPS", tmp_path)
+    url = "https://www.marchespublics.gov.ma/?refConsultation=1063546&orgAcronyme=t5y"
+    assert opportunity_archive._local_piece(url, "RC.pdf", {sha256(original).hexdigest()}) == (original, "application/pdf")
+    assert opportunity_archive._local_piece(url, "RC.pdf", {"wrong"}) is None
+    assert opportunity_archive._local_piece(url.replace("1063546", "1063547"), "RC.pdf", {sha256(original).hexdigest()}) is None

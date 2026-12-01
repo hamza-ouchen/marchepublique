@@ -3,6 +3,7 @@
 // Page de connexion — split screen premium. Auth réelle via POST /auth/login.
 // Les anciens boutons SSO / lien magique (non câblés) ont été retirés.
 
+import { companyReturnPath } from "@/lib/session-destination";
 import { FormEvent, useEffect, useState } from "react";
 import { api, getAuth, setAuth } from "../lib";
 
@@ -77,6 +78,8 @@ const T: Record<Lang, Record<string, string>> = {
 };
 
 function destination(role: string) {
+  const next = companyReturnPath(window.location.search);
+  if (next) return next;
   const query = new URLSearchParams(window.location.search).get("source");
   return query?.startsWith("?") ? "/source" + query : role === "admin" ? "/admin" : "/dashboard";
 }
@@ -180,7 +183,7 @@ export default function LoginPage() {
 
       <main className="flex flex-1 items-center justify-center px-4 py-8 sm:px-8 lg:py-12">
         <div className="premium-fade-in grid w-full max-w-6xl overflow-hidden rounded-[22px] border border-line/80 bg-surface shadow-premium lg:grid-cols-12">
-          <section className="relative flex flex-col justify-between overflow-hidden bg-ink px-8 py-10 text-white lg:col-span-5 lg:px-11 lg:py-12">
+          <section className="relative flex flex-col justify-between overflow-hidden bg-[#173e30] px-8 py-10 text-white lg:col-span-5 lg:px-11 lg:py-12">
             <div className="pointer-events-none absolute inset-0 opacity-[0.13] [background-image:radial-gradient(#8fd3b2_1px,transparent_1px)] [background-size:18px_18px]" />
             <div className="pointer-events-none absolute -bottom-28 -left-24 h-72 w-72 rounded-full bg-greenbrand/25 blur-3xl" />
 

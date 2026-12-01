@@ -130,6 +130,26 @@ def price_totals(lines, assumptions=None):
             "margin": round_money(profit / ht * HUNDRED) if profit is not None and ht else None}
 
 
+def compare_supplier_offers(quotes, lines, today_value):
+    """Rank only quotes that cover the full request in a single currency."""
+    quantities = {line["price_line_id"]: Decimal(str(line["snapshot"]["quantity"])) for line in lines}
+    groups = {}
+    for row in quotes:
+        groups.setdefault(row["id"], []).append(row)
+    results = []
+    for quote_id, rows in groups.items():
+        quote = rows[0]
+        if (not quantities or {row["price_line_id"] for row in rows} != set(quantities)
+                or len(rows) != len(quantities) or not quote["expires_on"] or quote["expires_on"] < today_value
+                or any(not row["confirmed_at"] or row["conformity"] != "conforming" for row in rows)):
+            continue
+        results.append({"id": quote_id, "contact_id": quote["contact_id"], "currency": quote["currency"],
+                        "lead_days": quote["lead_days"], "expires_on": quote["expires_on"],
+                        "total_ht": str(sum(row["unit_cost"] * quantities[row["price_line_id"]] for row in rows))})
+    return sorted(results, key=lambda row: (row["currency"], Decimal(row["total_ht"]),
+                                            row["lead_days"] is None, row["lead_days"] or 0, str(row["id"])))
+
+
 def preparation_audit(room, items, pricing, today_value, lines=()):
     issues = []
     def issue(code, severity, message, source=None):

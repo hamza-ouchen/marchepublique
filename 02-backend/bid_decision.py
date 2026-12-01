@@ -14,6 +14,8 @@ def review_focus(verdict, budget, guarantee, qualification, gaps, *, pending=Fal
         return "budget_limit"
     if not order and guarantee in {"unknown", "capacity_unknown"}:
         return "guarantee_document" if guarantee == "unknown" else "guarantee_profile"
+    if qualification in {"technical_required", "references_required"}:
+        return "technical_proof"
     if qualification in {"document_unknown", "missing", "profile_unknown"}:
         return "qualifications"
     if "quantities" in gaps:
@@ -31,6 +33,7 @@ def historical_reason(focus, amount, guarantee, budget_status, guarantee_status)
         facts.append(f"La caution de {format_mad(guarantee)} respecte votre plafond déclaré.")
     action = {
         "qualifications": "Les justificatifs de qualification restent à rapprocher des exigences du règlement.",
+        "technical_proof": "Le règlement demande une note sur les moyens humains et techniques mobilisables.",
         "budget_limit": "L’estimation dépasse votre budget cible. Chiffrez les postes avant d’engager votre équipe.",
         "guarantee_limit": "La caution dépasse le plafond déclaré par votre entreprise.",
         "guarantee_document": "Le montant de la caution ou sa dispense reste à établir dans le dossier.",
@@ -113,6 +116,30 @@ def build_bid_actions(offer, company, requirements):
             "Comparer le calendrier de votre équipe au délai contractuel avant de déposer.", source)
 
     by_title = {item["title"]: item for item in requirements if item["status"] == "document"}
+    review = offer.get("review") or {}
+    selected = offer.get("best_lot")
+    for item in requirements:
+        if item.get("category") == "technical_references" and item.get("lot") in (None, selected):
+            add(item["title"], item["action"], item["source"])
+    if review.get("focus") in {"qualifications", "technical_proof"}:
+        proof = next((item for item in requirements
+                      if item.get("category") == "technical_proof" and item.get("lot") in (None, selected)), None)
+        eligibility = next((item for item in requirements
+                            if item.get("category") == "eligibility" and item.get("lot") in (None, selected)), None)
+        if proof and review.get("focus") == "technical_proof":
+            add(proof["title"], proof["action"], proof["source"])
+        elif eligibility:
+            action = {
+                "profile_unknown": "Renseigner les qualifications détenues puis joindre les justificatifs correspondants.",
+                "missing": "Vérifier si l’entreprise dispose des justificatifs exigés avant d’engager la préparation.",
+            }.get(review.get("qualification_status"),
+                  "Lire les conditions de participation et relever les justificatifs exigés pour ce marché. "
+                  "Les comparer aux pièces disponibles dans l’entreprise avant de décider du dépôt.")
+            add("Justificatifs de qualification à valider", action, eligibility["source"], "verify")
+    if not delivery_steps and (duration := by_title.get("Délai d’exécution")):
+        add("Confirmer le calendrier de livraison",
+            "Relever la durée et son point de départ dans la clause. Confirmer les délais des fournisseurs avant de déposer.",
+            duration["source"])
     technical = by_title.get("Documentation technique par article")
     if technical:
         add("Éviter l’écartement pour dossier technique incomplet",
@@ -125,7 +152,7 @@ def build_bid_actions(offer, company, requirements):
             "Chiffrer les achats, la livraison, la garantie et les frais financiers par ligne. Ajouter une provision "
             "pour les aléas et la marge minimale. Contrôler les quantités, les totaux HT et la TVA du bordereau.",
             financial["source"])
-    admin = by_title.get("Pièces administratives au dépôt")
+    admin = by_title.get("Pièces administratives au dépôt") or by_title.get("Pièces justificatives à fournir")
     if admin:
         add("Prévenir un rejet administratif",
             "Attribuer les pièces de dépôt à une personne de l’équipe. Contrôler le signataire, le reçu de caution "

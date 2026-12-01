@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { api, COMPANY_ID } from "@/lib/api";
+import { api } from "@/lib/api";
 import type { ChatResponse, Lang } from "@/lib/types";
 
 type Message = {
@@ -60,7 +60,7 @@ const LABELS: Record<Lang, Record<string, string>> = {
 
 export default function ChatPanel({
   lang = "fr",
-  companyId = COMPANY_ID,
+  companyId,
 }: {
   lang?: Lang;
   companyId?: string;

@@ -2,6 +2,9 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import CompanyPage from "@/components/company-page";
+import styles from "@/components/tender-workspace.module.css";
+import { loginHref } from "@/lib/session-destination";
 import { api } from "@/lib/api";
 import { opportunityHref } from "@/lib/tender-presentation";
 import { getAuth } from "../lib";
@@ -13,14 +16,19 @@ export default function SourcePage() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [ar, setAr] = useState(false);
+  const [company, setCompany] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    if (!getAuth()) {
-      window.location.replace("/login?source=" + encodeURIComponent(window.location.search));
+    const session = getAuth();
+    if (!session) {
+      window.location.replace(loginHref(window.location.pathname, window.location.search));
       return;
     }
+    setCompany(session.role === "entreprise");
     const arabic = localStorage.getItem("sou9na-lang") === "ar";
     setAr(arabic);
+    document.documentElement.dir = arabic ? "rtl" : "ltr";
+    document.documentElement.lang = arabic ? "ar" : "fr";
     const query = new URLSearchParams(window.location.search);
     const reference = query.get("reference") || "";
     const filename = query.get("filename") || "";
@@ -58,12 +66,29 @@ export default function SourcePage() {
     catch { setError(ar ? "تعذّر تحميل الملف الرسمي حاليًا." : "Le téléchargement du dossier a échoué."); }
     finally { setBusy(false); }
   }
-  return <main className="source-workspace" dir={ar ? "rtl" : "ltr"}>
-    <header className="source-toolbar">
-      <Link className="review-secondary" href={file.reference ? opportunityHref(file.reference) : "/dashboard"}>{ar ? "العودة إلى الملف" : "Retour au dossier"}</Link>
-      <div className="source-title"><span><bdi dir="ltr">{file.reference.replace(/^portal:/, "")}</bdi>{file.page && ` · ${ar ? "ص." : "p."} ${file.page}`}</span>
-        <h1><bdi dir="ltr">{file.filename || (ar ? "وثيقة الصفقة" : "Pièce du dossier")}</bdi></h1></div>
-      {url && <a className="review-primary" download={file.filename} href={url}>{ar ? "تحميل الوثيقة" : "Télécharger la pièce"}</a>}
+  function toggleLanguage() {
+    const next = ar ? "fr" : "ar";
+    localStorage.setItem("sou9na-lang", next);
+    document.documentElement.lang = next;
+    document.documentElement.dir = next === "ar" ? "rtl" : "ltr";
+    setAr(!ar);
+    if (error) setAttempt(value => value + 1);
+  }
+
+  const label = ar ? "وثيقة الصفقة" : "Pièce du dossier";
+  return <CompanyPage section="offers" label={label} company={company} lang={ar ? "ar" : "fr"} onLanguage={toggleLanguage}>
+    <header className={styles.hero}>
+      <div>
+        <div className={styles.metadata}>
+          <span>{label}</span><bdi dir="ltr">{file.reference.replace(/^portal:/, "")}</bdi>
+          {file.page && <span>{ar ? "ص." : "p."} {file.page}</span>}
+        </div>
+        <h1><bdi dir="ltr">{file.filename || label}</bdi></h1>
+      </div>
+      <div className={styles.heroActions}>
+        {url && <a className={styles.download} download={file.filename} href={url}>{ar ? "تحميل الوثيقة" : "Télécharger la pièce"}</a>}
+        <Link className={styles.follow} href={file.reference ? opportunityHref(file.reference) : "/offres"}>{ar ? "العودة إلى الملف" : "Retour au dossier"}</Link>
+      </div>
     </header>
     {url && pdf ? <iframe src={url} title={file.filename} className="source-preview" /> : url ?
       <p className="source-message">{ar ? "الوثيقة الأصلية جاهزة للتحميل." : "La pièce originale est prête à télécharger."}</p> :
@@ -77,5 +102,5 @@ export default function SourcePage() {
           </button>
         </div>}
       </section>}
-  </main>;
+  </CompanyPage>;
 }

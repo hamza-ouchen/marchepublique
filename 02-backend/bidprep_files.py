@@ -133,13 +133,31 @@ def xml_text(value):
     return escape(re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", str(value)))
 
 
-def docx(lines):
-    paragraphs = "".join(
-        f'<w:p><w:r><w:t xml:space="preserve">{xml_text(line)}</w:t></w:r></w:p>' for line in lines
-    )
+def docx(lines, *, structured=False):
+    def paragraph(line, index):
+        title = structured and line.startswith("# ")
+        heading = structured and line.startswith("## ")
+        status = structured and index == 0
+        if title or heading:
+            line = line.split(" ", 1)[1]
+        size = 36 if title else 28 if heading else 20 if status else 24
+        spacing = 200 if title or heading else 0
+        keep = "<w:keepNext/>" if title or heading or status else ""
+        level = '<w:outlineLvl w:val="0"/>' if heading else ""
+        bold = "<w:b/>" if title or heading or status else ""
+        color = '<w:color w:val="735016"/>' if status else ""
+        return (
+            f'<w:p><w:pPr>{keep}<w:spacing w:before="{spacing}" w:after="120" w:line="264" w:lineRule="auto"/>{level}</w:pPr>'
+            '<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/>'
+            f'{bold}{color}<w:sz w:val="{size}"/></w:rPr><w:t xml:space="preserve">{xml_text(line)}</w:t></w:r></w:p>'
+        )
+
+    paragraphs = "".join(paragraph(line, index) for index, line in enumerate(lines))
+    a4 = ('<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1224" w:right="1224"'
+          ' w:bottom="1224" w:left="1224" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>')
     return _office("word/document.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
                    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
-                   + paragraphs + "</w:body></w:document>")
+                   + paragraphs + a4 + "</w:body></w:document>")
 
 
 def xlsx(rows):

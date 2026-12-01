@@ -26,6 +26,7 @@ def connect() -> psycopg.Connection:
         _pool = ConnectionPool(
             config.DATABASE_URL, min_size=2, max_size=10,
             open=True,
+            check=ConnectionPool.check_connection,
             kwargs={"autocommit": True, "prepare_threshold": None, "row_factory": dict_row},
         )
     return _pool.getconn()
@@ -1284,10 +1285,11 @@ def chat_history(phone: str, limit: int = 8) -> list[dict[str, Any]]:
 PROFILE_EXT_FIELDS = {
     "budget_min", "budget_max", "max_guarantee", "certifications", "qualification",
     "experience_years", "references_projets", "ice", "rc", "if_fiscal",
-    "website", "linkedin", "prefers_types",
+    "website", "linkedin", "prefers_types", "cnss_number",
 }
 PROFILE_NULLABLE_FIELDS = {
     "budget_min", "budget_max", "max_guarantee", "qualification", "experience_years",
+    "ice", "rc", "if_fiscal", "cnss_number",
 }
 
 

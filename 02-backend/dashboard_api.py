@@ -630,11 +630,18 @@ def _detail_opportunite(reference: str, scope: str | None) -> dict[str, Any]:
     bid_actions = build_bid_actions(opportunite, company, actions)
     focus = opportunite["review"]["focus"]
     priority_source = None
-    if focus == "qualifications":
-        priority_source = (best or {}).get("qualification_source") or next((
-            item["source"] for item in actions if item.get("category") == "eligibility"
+    if focus in {"qualifications", "technical_proof"}:
+        category = "eligibility"
+        if focus == "technical_proof":
+            category = ("technical_references" if opportunite["review"]["qualification_status"] == "references_required"
+                        else "technical_proof")
+        published_source = next((
+            item["source"] for item in actions if item.get("category") == category
             and item.get("lot") in (None, opportunite["best_lot"])
         ), None)
+        score_source = (best or {}).get("qualification_source")
+        priority_source = (published_source or score_source if focus == "technical_proof"
+                           else score_source or published_source)
     elif best and focus in {"budget_limit", "guarantee_limit"}:
         field = "estimate_mad" if focus == "budget_limit" else "guarantee_mad"
         evidence = next(iter(best.get("sources", {}).get(field, [])), {})
@@ -945,7 +952,7 @@ def _concierge_agentic_d_abord() -> bool:
 
 @routeur.post("/chat")
 def chat(message: str = Query(..., min_length=1),
-         company_id: str = Query(...), date: str | None = None,
+         company_id: str | None = None, date: str | None = None,
          scope: str | None = Depends(_company_scope)) -> dict[str, Any]:
     """Utilise le même moteur local que le service CONCIERGE A2A."""
     company_id = _require_company(company_id, scope)

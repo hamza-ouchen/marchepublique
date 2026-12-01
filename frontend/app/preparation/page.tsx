@@ -1,19 +1,28 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useSearchParams } from "next/navigation";
+import BrandLoader from "@/app/brand-loader";
+import { getAuth } from "@/app/lib";
+import CompanyPage from "@/components/company-page";
+import flow from "./preparation.module.css";
+import { loginHref } from "@/lib/session-destination";
+import { Suspense, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { preparation, preparationDownload } from "@/lib/preparation";
-import { opportunityHref, sourceHref } from "@/lib/tender-presentation";
+import { formatDeadline, formatMoney, opportunityHref, sourceHref } from "@/lib/tender-presentation";
 import { api } from "@/lib/api";
 import type { Lang, Opportunity } from "@/lib/types";
 
-type Locator = { filename?: string; article?: string; pages?: string; initial_stage?: string };
+type Locator = { filename?: string; article?: string; pages?: string; initial_stage?: string; check?: string };
 type VaultDoc = { id: string; version_id: string; title: string; filename: string; status: string; document_type: string; expiry_date?: string; scan_status: string };
 type Vault = { types: { code: string; label_fr: string; label_ar: string }[]; documents: VaultDoc[] };
 type Item = { id: string; title: string; requirement: string; source: Locator; stage: string; assignee?: string; due_date?: string; comments?: string; document_version_id?: string; confirmation?: string; document_status: string };
 type Line = { id: string; number: string; designation: string; quantity: string | null; unit: string | null; unit_price: string | null; unit_cost: string | null; vat: string | null; technical_version_id?: string; technical_reviewed?: boolean };
 type Draft = { id: string; version: number; text_content: string; missing: string[]; approved_at?: string; official_filename?: string; provenance: Record<string, unknown> };
 type Supplier = { id: string; name: string; contact_id?: string; email?: string; phone?: string; opted_out_at?: string };
+type SupplierCandidate = { name: string; city: string; evidence: string; source_url: string; source_title: string };
+type ReviewResult = { readable_sections: number; missing_fields: string[]; validity?: string; ai_status: string;
+  findings: { locator: string; quote: string; action: string }[] };
 type Room = {
   room: { id: string; reference: string; lot: number; title: string; readiness: string; scope_reviewed: boolean; opening_date?: string; opening_source?: Locator };
   items: Item[]; lines: Line[]; drafts: Draft[]; rfqs: { id: string; state: string; response_due: string }[];
@@ -27,11 +36,12 @@ type Rfq = {
   recipients: { contact_id: string; state: string; name: string; email_link?: string; whatsapp_link?: string }[];
   quotes: { id: string; price_line_id: string; contact_id: string; unit_cost: string; currency: string; lowest: boolean; expired: boolean;
     conformity: string; confirmed_at?: string; expires_on?: string; lead_days?: number; warranty?: string; brand?: string }[];
+  comparison?: { id:string;contact_id:string;currency:string;total_ht:string;lead_days:number|null;expires_on:string }[];
   text: string;
 };
 type Preference = { enabled: boolean; language: Lang; quiet_start?: string; quiet_end?: string; email_enabled?: boolean; whatsapp_enabled?: boolean };
 type Notification = { id: string; kind: string; seen_at?: string; payload: { events: { ref: string; due: string; remaining: number }[] } };
-type Command = (work: () => Promise<unknown>) => void;
+type Command = (work: () => Promise<unknown>, showConfirmation?: boolean) => void;
 type T = (fr: string, ar: string) => string;
 
 const fieldClass = "min-h-11 w-full min-w-0 rounded-lg border border-line bg-white px-3 py-2 text-sm text-ink";
@@ -89,7 +99,51 @@ function encode(file: File): Promise<string> {
   });
 }
 
-function VaultView({ data, t, run, busy }: { data: Vault; t: T; run: Command; busy: boolean }) {
+function ReviewFindings({ result, t }: {result:ReviewResult;t:T}) {
+  const validity:Record<string,string> = {
+    valid:t("Valide d’après les dates saisies","سارية حسب التواريخ المدخلة"),
+    expiring:t("Expiration proche","تنتهي صلاحيتها قريبًا"), expired:t("Échue d’après les dates saisies","منتهية حسب التواريخ المدخلة"),
+    unknown:t("Validité à déterminer","الصلاحية غير محددة"),
+  };
+  return <div role="status" className={flow.attachHelp}>
+    <div className="space-y-2">
+      <p>{result.readable_sections ? t(result.readable_sections===1 ? "1 passage lisible" : `${result.readable_sections} passages lisibles`,
+        result.readable_sections===1 ? "مقطع واحد قابل للقراءة" : `${result.readable_sections} مقاطع قابلة للقراءة`)
+        : t("Aucun texte exploitable. Pour un scan, contrôlez la pièce originale.","لا يوجد نص قابل للقراءة. راجع أصل الوثيقة الممسوحة.")}</p>
+      {result.validity&&<p>{validity[result.validity] ?? result.validity}</p>}
+      {!!result.missing_fields.length&&<p>{t("Champs à compléter","حقول يجب إكمالها")} · {result.missing_fields.join(", ")}</p>}
+      {result.ai_status==="unavailable"&&<p>{t("Le contrôle local est disponible. La revue IA a échoué ou est indisponible.","الفحص المحلي متاح. تعذّرت المراجعة بالذكاء الاصطناعي.")}</p>}
+      {result.ai_status==="reviewed"&&result.findings.length===0&&<p>{t("Aucune observation sourcée dans les passages lus.","لم تظهر ملاحظات موثّقة في المقاطع المقروءة.")}</p>}
+      {!!result.findings.length&&<ul className="space-y-2">{result.findings.map((finding,index)=><li key={index}>
+        <strong dir="auto">{finding.action}</strong>
+        <p dir="auto"><bdi>{finding.locator}</bdi> · « {finding.quote} »</p>
+      </li>)}</ul>}
+    </div>
+  </div>;
+}
+
+function DocumentReview({ path, t, lang, ai }: {path:string;t:T;lang:Lang;ai:boolean}) {
+  const [result,setResult]=useState<ReviewResult|null>(null);
+  const [pending,setPending]=useState(false);
+  const [error,setError]=useState("");
+  function check(useAi:boolean) {
+    if (useAi&&!window.confirm(t("Autorisez-vous l’envoi d’extraits de cette pièce au fournisseur IA pour la relire ?","هل تسمح بإرسال مقتطفات من هذه الوثيقة إلى مزوّد الذكاء الاصطناعي لمراجعتها؟"))) return;
+    setPending(true);setError("");
+    void preparation<ReviewResult>(path,"POST",{use_ai:useAi,language:lang})
+      .then(setResult).catch(error=>setError(error.message)).finally(()=>setPending(false));
+  }
+  return <div className="space-y-2">
+    <div className="flex flex-wrap gap-2">
+      <button type="button" className={linkClass} disabled={pending} onClick={()=>check(false)}>{t("Contrôler le document","افحص الوثيقة")}</button>
+      {ai&&<button type="button" className={linkClass} disabled={pending} onClick={()=>check(true)}>{t("Relire avec l’IA","راجع بالذكاء الاصطناعي")}</button>}
+    </div>
+    {pending&&<p className={flow.hint} role="status">{t("Lecture du document…","جارٍ قراءة الوثيقة…")}</p>}
+    {error&&<p role="alert" className="text-sm text-red-800">{error}</p>}
+    {result&&<ReviewFindings result={result} t={t}/>}
+  </div>;
+}
+
+function VaultView({ data, t, lang, ai, run, busy, requestedType }: { data: Vault; t: T; lang:Lang;ai:boolean;run: Command; busy: boolean; requestedType?: string }) {
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("");
   const [type, setType] = useState("");
@@ -97,6 +151,7 @@ function VaultView({ data, t, run, busy }: { data: Vault; t: T; run: Command; bu
   const [file, setFile] = useState<File | null>(null);
   const [replacement, setReplacement] = useState<VaultDoc | null>(null);
   const [history, setHistory] = useState<{ id: string; version: number; filename: string; scan_status: string }[]>([]);
+  const [uploadReview,setUploadReview]=useState<ReviewResult|null>(null);
   const statuses: Record<string, string> = {
     valid: t("✓ Valide", "✓ صالحة"), expiring: t("! Expire bientôt", "! تنتهي قريبًا"), expired: t("× Expiré", "× منتهية"),
     unknown: t("? Validité inconnue", "? الصلاحية غير محددة"), quarantined: t("! En quarantaine", "! في الحجر"),
@@ -106,19 +161,19 @@ function VaultView({ data, t, run, busy }: { data: Vault; t: T; run: Command; bu
       <h2 className="font-bold">{replacement ? t("Nouvelle version", "إصدار جديد") : t("Ajouter une pièce", "إضافة وثيقة")}</h2>
       <p className="text-sm text-muted">{t("PDF, DOCX, XLSX, PNG ou JPEG · 6 Mio maximum. Les pièces à contrôler restent en quarantaine.",
         "ملف PDF أو DOCX أو XLSX أو PNG أو JPEG حتى 6 ميبيبايت. تبقى الوثائق في الحجر إلى حين الفحص.")}</p>
-      <p className="text-xs text-muted">{t("Le catalogue des types reste à valider par un expert. Les exigences figurent dans chaque DCE.",
-        "تصنيف أنواع الوثائق يحتاج اعتماد خبير. توجد المتطلبات في ملف كل مناقصة.")}</p>
+      <p className={flow.hint}>{t("Après l’ajout, revenez à la liste des pièces pour associer ce fichier à son exigence.", "بعد الرفع، ارجع إلى قائمة الوثائق واربط الملف بالبند المناسب.")}</p>
       <Form submit={busy} submitText={t("Déposer la pièce", "إيداع الوثيقة")} onSubmit={form => run(async () => {
         if (!file || file.size > 6 * 1024 * 1024) throw new Error(t("Choisissez un fichier de 6 Mio maximum.", "اختر ملفًا لا يتجاوز 6 ميبيبايت."));
-        await preparation("/vault", "POST", {
+        const uploaded=await preparation<{review?:ReviewResult}>("/vault", "POST", {
           document_type: flat(form,"document_type"), title: flat(form,"title"), issuer: flat(form,"issuer"),
           issue_date: flat(form,"issue_date"), expiry_date: optional(form,"expiry_date"), notes: optional(form,"notes"),
           expiry_not_applicable: form.has("no_expiry"), document_id: replacement?.id ?? null,
           filename:file.name, content_base64:await encode(file),
         });
+        setUploadReview(uploaded.review ?? null);
         setFile(null); setReplacement(null);
       })}>
-        <label className="block space-y-1 text-xs font-bold">{t("Type", "النوع")}<select key={replacement?.id ?? "new"} name="document_type" className={fieldClass} defaultValue={replacement?.document_type}>
+        <label className="block space-y-1 text-xs font-bold">{t("Type", "النوع")}<select key={replacement?.id ?? "new"} name="document_type" className={fieldClass} defaultValue={replacement?.document_type ?? requestedType}>
           {data.types.map(item=><option key={item.code} value={item.code}>{t(item.label_fr,item.label_ar)}</option>)}
         </select></label>
         <Field key={replacement?.id ?? "new"} label={t("Intitulé", "العنوان")} name="title" value={replacement?.title} required/>
@@ -126,7 +181,9 @@ function VaultView({ data, t, run, busy }: { data: Vault; t: T; run: Command; bu
         <Field label={t("Date d’émission", "تاريخ الإصدار")} name="issue_date" type="date" required/>
         <Field label={t("Date d’expiration", "تاريخ الانتهاء")} name="expiry_date" type="date"/>
         <label className="flex min-h-11 items-center gap-2 text-sm"><input name="no_expiry" type="checkbox"/>{t("Le document indique une validité sans échéance","تؤكد الوثيقة أن صلاحيتها بلا أجل")}</label>
-        <Field label={t("Notes", "ملاحظات")} name="notes" long/>
+        <details className={flow.disclosure+" sm:col-span-2"}><summary>{t("Ajouter une note (facultatif)","إضافة ملاحظة (اختياري)")}</summary>
+          <Field label={t("Notes", "ملاحظات")} name="notes" long/>
+        </details>
         <div className="space-y-2 rounded-lg border border-dashed border-line p-3" onDragOver={event=>event.preventDefault()}
           onDrop={event=>{event.preventDefault(); setFile(event.dataTransfer.files[0] ?? null);}}>
           <label className="block space-y-1 text-xs font-bold">{t("Déposez ou choisissez un fichier","أفلت الملف أو اختره")}
@@ -136,6 +193,7 @@ function VaultView({ data, t, run, busy }: { data: Vault; t: T; run: Command; bu
           <p aria-live="polite" className="break-all text-sm">{file?.name}</p>
         </div>
       </Form>
+      {uploadReview&&<ReviewFindings result={uploadReview} t={t}/>}
       {replacement && <button className={linkClass} onClick={()=>setReplacement(null)}>{t("Annuler la nouvelle version","إلغاء الإصدار الجديد")}</button>}
     </section>
     <section className={panel}>
@@ -159,6 +217,7 @@ function VaultView({ data, t, run, busy }: { data: Vault; t: T; run: Command; bu
             {doc.scan_status==="clean"&&<button className={linkClass} onClick={()=>run(()=>preparationDownload(`/vault/versions/${doc.version_id}/download`,doc.filename))}>{t("Télécharger","تنزيل")}</button>}
             <button className={linkClass} onClick={()=>{if(window.confirm(t("Supprimer cette pièce et ses versions ?","حذف هذه الوثيقة وإصداراتها؟")))run(()=>preparation(`/vault/${doc.id}`,"DELETE"));}}>{t("Supprimer","حذف")}</button>
           </div>
+          {doc.scan_status==="clean"&&<DocumentReview path={`/vault/versions/${doc.version_id}/review`} t={t} lang={lang} ai={ai}/>}
         </li>)}</ul>
       {history.length>0&&<ul className="space-y-2" aria-label={t("Versions de la pièce","إصدارات الوثيقة")}>{history.map(version=><li key={version.id}>
         <bdi dir="auto">v{version.version} · {version.filename}</bdi>{" "}
@@ -208,47 +267,138 @@ function SuppliersView({ suppliers, t, run, busy }: { suppliers: Supplier[]; t:T
   </>;
 }
 
-function Checklist({ data, vault, t, run, busy }: { data:Room; vault:Vault; t:T; run:Command; busy:boolean }) {
+function Checklist({ data, vault, t, run, busy, onPricing, onUpload }: {
+  data: Room; vault: Vault; t: T; run: Command; busy: boolean; onPricing: () => void; onUpload: (type?: string) => void;
+}) {
   const uri=`/rooms/${data.room.id}`;
-  const blockers=new Set(data.audit.filter(issue=>issue.severity==="blocker").map(issue=>issue.code));
-  const ready=(item:Item)=>item.confirmation==="reviewed"&&["valid","expiring"].includes(item.document_status);
-  const reviewed=data.items.filter(ready).length;
-  return <section className={panel}>
-    <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-bold">{t("Checklist citée","قائمة الوثائق ومصادرها")}</h2><span className="text-sm">{reviewed}/{data.items.length} {t("pièces reliées et revues","وثائق مرتبطة ومراجعة")}</span></div>
-    <progress value={reviewed} max={Math.max(1,data.items.length)} className="w-full accent-greenbrand" aria-label={t("Pièces reliées et revues","الوثائق المرتبطة والمراجعة")}/>
-    {data.items.length===0&&<p className="text-sm">{t("Aucune exigence exploitable. Consultez le dossier officiel.","لا توجد متطلبات قابلة للاستخراج. راجع الملف الرسمي.")}</p>}
-    {data.items.map(item=><details key={item.id} className="rounded-lg border border-line p-3">
-      <summary className="flex min-h-11 cursor-pointer items-center gap-2 font-semibold">
-        <span aria-hidden="true">{ready(item)?"✓":item.document_status==="expired"?"×":"?"}</span>
+  const reviewNeeded=data.audit.some(issue=>issue.code==="scope" && issue.severity==="blocker");
+  const forSubmission=data.items.filter(item=>item.stage!=="after_selection");
+  const confirmed=forSubmission.filter(item=>item.stage==="submission");
+  const unclassified=forSubmission.filter(item=>item.stage!=="submission");
+  const afterSelection=data.items.filter(item=>item.stage==="after_selection");
+  const renderItem=(item:Item)=>{
+    const byArticle=item.source.check==="line_technical";
+    const verified=byArticle ? data.lines.length>0 && !data.audit.some(issue=>issue.code==="technical_sheet")
+      : item.confirmation==="reviewed" && ["valid","expiring"].includes(item.document_status);
+    const status=item.stage==="unclassified" ? t("Étape à préciser","حدّد مرحلة الإيداع")
+      : verified ? t("Contrôlé","تمت المراجعة") : byArticle ? t("Par article","لكل بند")
+      : item.document_status==="expired" ? t("Pièce expirée","وثيقة منتهية")
+      : item.document_version_id ? t("À contrôler","تحتاج مراجعة") : t("À joindre","تحتاج إرفاقًا");
+    const requiredType=["authority","guarantee"].includes(item.source.check ?? "") ? item.source.check : undefined;
+    const compatible=vault.documents.filter(doc=>doc.scan_status==="clean" && (!requiredType || doc.document_type===requiredType));
+    return <details key={item.id} className={flow.disclosure}>
+      <summary className="min-h-11 flex flex-wrap items-center gap-2">
         <span dir="auto">{item.title}</span>
-        {item.document_status==="expired"&&<span className="text-xs text-red-800">{t("Expiré","منتهية")}</span>}
+        <span className={flow.tag} data-tone={verified?"ready":item.document_status==="expired"?"error":"attention"}>{status}</span>
       </summary>
-      <p dir="auto" className="my-2 whitespace-pre-line text-sm">{item.requirement}</p><Cite reference={data.room.reference} source={item.source}/>
-      <Form submit={busy} submitText={t("Enregistrer le suivi","حفظ المتابعة")} onSubmit={form=>run(()=>preparation(`${uri}/items/${item.id}`,"PATCH",{
-        assignee:optional(form,"assignee"),due_date:optional(form,"due"),comments:optional(form,"comments"),
-        document_version_id:optional(form,"doc"),stage:flat(form,"stage")||item.stage,confirmation:optional(form,"confirmation"),
-      }))}>
-        <label className="space-y-1 text-xs font-bold">{t("Étape","المرحلة")}<select name="stage" className={fieldClass} defaultValue={item.stage} disabled={item.source.initial_stage!=="unclassified"}>
-          <option value="unclassified">{t("À établir","تحتاج تحديدًا")}</option><option value="submission">{t("Au dépôt","عند الإيداع")}</option>
-          <option value="after_selection">{t("Après sélection","بعد الاختيار")}</option>
-        </select></label>
-        <label className="space-y-1 text-xs font-bold">{t("Version du coffre","إصدار من الخزنة")}<select name="doc" className={fieldClass} defaultValue={item.document_version_id??""}>
-          <option value="">{t("Manquant","ناقص")}</option>{vault.documents.map(doc=><option key={doc.id} value={doc.version_id}>{doc.title} · {doc.status}</option>)}
-        </select></label>
-        <label className="space-y-1 text-xs font-bold">{t("Revue de l’entreprise","مراجعة الشركة")}<select name="confirmation" className={fieldClass} defaultValue={item.confirmation??""}>
-          <option value="">{t("À contrôler","للمراجعة")}</option><option value="to_sign">{t("À signer","للتوقيع")}</option><option value="reviewed">{t("Pièce vérifiée par l’entreprise","وثيقة راجعتها الشركة")}</option>
-        </select></label>
-        <Field label={t("Responsable","المسؤول")} name="assignee" value={item.assignee}/><Field label={t("Échéance interne","الأجل الداخلي")} name="due" type="date" value={item.due_date}/>
-        <Field label={t("Commentaire","تعليق")} name="comments" value={item.comments} long/>
-      </Form>
-    </details>)}
-    <button className={linkClass} disabled={!data.items.length||busy||!blockers.has("scope")} onClick={()=>{if(window.confirm(t("Confirmez-vous avoir comparé cette checklist au DCE ?","هل تؤكد مقارنة هذه القائمة بالملف الرسمي؟")))run(()=>preparation(`${uri}/review-scope`,"POST"));}}>
-      {data.room.scope_reviewed?t("Périmètre revu","تمت مراجعة النطاق"):t("Confirmer la comparaison avec le DCE","تأكيد المقارنة بالملف الرسمي")}
-    </button>
+      <p dir="auto" className="my-2 whitespace-pre-line text-sm">{item.requirement}</p>
+      <Cite reference={data.room.reference} source={item.source}/>
+      {byArticle ? <p className="my-3"><button type="button" className={linkClass} onClick={onPricing}>{t("Joindre une fiche par article dans le chiffrage","أرفق بطاقة لكل بند في التسعير")}</button></p>
+        : <div className="my-3 space-y-3">
+          <div className={flow.attachHelp}>
+            <div>
+              <strong>{item.source.check==="guarantee" ? t("Joindre le récépissé de cette consultation","أرفق إيصال ضمان هذه المناقصة")
+                : t("Associer un justificatif","اربط الوثيقة الداعمة")}</strong>
+              <p>{item.source.check==="guarantee" ? t("Prenez le justificatif émis pour ce marché ou ce lot. Vérifiez sa référence et le montant affiché sur la pièce.","استعمل الإثبات الصادر لهذه المناقصة أو الحصة. راجع المرجع والمبلغ الظاهرين في الوثيقة.")
+                : !compatible.length ? t("Aucun justificatif contrôlé ne correspond dans votre coffre.","لا توجد وثيقة مطابقة اجتازت الفحص في الخزنة.") : null}</p>
+            </div>
+            <button type="button" className={linkClass} onClick={()=>onUpload(requiredType)}>{t("Ajouter au coffre","أضف إلى الخزنة")}</button>
+          </div>
+          <Form submit={busy} submitText={t("Enregistrer cette pièce","حفظ هذه الوثيقة")} onSubmit={form=>run(()=>preparation(`${uri}/items/${item.id}`,"PATCH",{
+          assignee:optional(form,"assignee"),due_date:optional(form,"due"),comments:optional(form,"comments"),
+          document_version_id:optional(form,"doc"),stage:flat(form,"stage")||item.stage,confirmation:optional(form,"confirmation"),
+        }))}>
+          {item.source.initial_stage==="unclassified" && <label className="space-y-1 text-xs font-bold">{t("Quand fournir cette pièce ?","متى تُقدّم هذه الوثيقة؟")}
+            <select name="stage" className={fieldClass} defaultValue={item.stage}>
+              <option value="unclassified">{t("À établir d’après le DCE","حدّده من الملف الرسمي")}</option>
+              <option value="submission">{t("Au dépôt","عند الإيداع")}</option>
+              <option value="after_selection">{t("Après sélection","بعد الاختيار")}</option>
+            </select>
+          </label>}
+          {(compatible.length>0 || !!item.document_version_id)&&<label className="space-y-1 text-xs font-bold">{t("Choisir une pièce du coffre","اختر وثيقة من الخزنة")}
+            <select name="doc" className={fieldClass} defaultValue={item.document_version_id??""}>
+              <option value="">{t("Aucune pièce sélectionnée","لم تُحدّد وثيقة")}</option>
+              {!!item.document_version_id&&!compatible.some(doc=>doc.version_id===item.document_version_id)&&
+                <option value={item.document_version_id}>{t("Pièce liée · contrôle nécessaire","وثيقة مرتبطة تحتاج للفحص")}</option>}
+              {compatible.map(doc=><option key={doc.id} value={doc.version_id}>{doc.title} · {doc.status}</option>)}
+            </select>
+          </label>}
+          {(compatible.length>0 || !!item.document_version_id)&&<label className="space-y-1 text-xs font-bold">{t("La pièce a-t-elle été vérifiée ?","هل راجعت الوثيقة؟")}
+            <select name="confirmation" className={fieldClass} defaultValue={item.confirmation??""}>
+              <option value="">{t("À contrôler","للمراجعة")}</option>
+              <option value="to_sign">{t("À signer","للتوقيع")}</option>
+              <option value="reviewed">{t("Pièce vérifiée par l’entreprise","وثيقة راجعتها الشركة")}</option>
+            </select>
+          </label>}
+          <details className={flow.disclosure+" sm:col-span-2"}>
+            <summary>{t("Ajouter un responsable, une date ou une note","أضف مسؤولًا أو تاريخًا أو ملاحظة")}</summary>
+            <div className={grid}>
+              <Field label={t("Responsable","المسؤول")} name="assignee" value={item.assignee}/>
+              <Field label={t("Échéance interne","الأجل الداخلي")} name="due" type="date" value={item.due_date}/>
+              <Field label={t("Commentaire","تعليق")} name="comments" value={item.comments} long/>
+            </div>
+          </details>
+        </Form></div>}
+    </details>;
+  };
+  return <section className={panel}>
+    <h2 className="font-bold">{t("Pièces pour ce dépôt","وثائق هذا الإيداع")}</h2>
+    {confirmed.length>0&&<p className={flow.hint}>{t("Ouvrez une exigence pour lire sa source et joindre votre justificatif.", "افتح بندًا للاطلاع على مصدره وإرفاق الوثيقة المناسبة.")}</p>}
+    {forSubmission.length===0&&<p className={flow.hint}>{t("La liste des pièces de dépôt reste à établir à partir du dossier officiel.","تحتاج قائمة وثائق الإيداع إلى تحديدها من الملف الرسمي.")}</p>}
+    {confirmed.map(renderItem)}
+    {unclassified.length>0&&<details className={flow.disclosure} open={confirmed.length===0 ? true : undefined}>
+      <summary>{t("Moment du dépôt à confirmer","مرحلة الإيداع تحتاج للتأكيد")} · {unclassified.length}</summary>
+      <div className="space-y-2">{unclassified.map(renderItem)}</div>
+    </details>}
+    {afterSelection.length>0&&<details className={flow.disclosure}>
+      <summary>{t("Pièces demandées après sélection","وثائق تُطلب بعد الاختيار")} · {afterSelection.length}</summary>
+      <div className="space-y-2">{afterSelection.map(renderItem)}</div>
+    </details>}
+    <button className={linkClass} type="button" disabled={!data.items.length||busy||!reviewNeeded} onClick={()=>{
+      if(window.confirm(t("Confirmez-vous avoir comparé cette liste au DCE ?","هل تؤكد مقارنة هذه القائمة بالملف الرسمي؟")))run(()=>preparation(`${uri}/review-scope`,"POST"));
+    }}>{data.room.scope_reviewed?t("Liste comparée au DCE","تمت مقارنة القائمة"):t("Confirmer la comparaison avec le DCE","تأكيد المقارنة بالملف الرسمي")}</button>
   </section>;
 }
 
-function Drafts({ data,t,run,busy }: {data:Room;t:T;run:Command;busy:boolean}) {
+const memoFieldNames = ["team","equipment","methodology","planning","quality","references"] as const;
+
+function MemoWritingHelper({ path,t,lang }: {path:string;t:T;lang:Lang}) {
+  const [pending,setPending]=useState(false);
+  const [error,setError]=useState("");
+  const [suggestions,setSuggestions]=useState<Record<string,string>>({});
+  return <div className="space-y-2 sm:col-span-2">
+    <button type="button" disabled={pending} className={linkClass} onClick={event=>{
+      const form=event.currentTarget.form;
+      if (!form) return;
+      const current=new FormData(form);
+      const sections=Object.fromEntries(memoFieldNames.map(name=>[name,flat(current,name)]).filter(([,value])=>value));
+      if (Object.keys(sections).length===0) {
+        setError(t("Décrivez d’abord vos moyens ou votre méthode.","صِف الوسائل أو المنهجية أولًا."));
+        return;
+      }
+      if (!window.confirm(t("Envoyer les descriptions saisies au fournisseur IA pour proposer une reformulation ?","هل تسمح بإرسال الأوصاف المدخلة إلى مزوّد الذكاء الاصطناعي لاقتراح صياغة؟"))) return;
+      setPending(true);setError("");setSuggestions({});
+      void preparation<{sections:Record<string,string>}>(path,"POST",{sections,language:lang})
+        .then(result=>setSuggestions(result.sections)).catch(error=>setError(error.message)).finally(()=>setPending(false));
+    }}>{pending ? t("Reformulation en cours…","جارٍ اقتراح الصياغة…") : t("Proposer une reformulation","اقترح صياغة")}</button>
+    {error&&<p role="alert" className="text-sm text-red-800">{error}</p>}
+    {Object.keys(suggestions).length>0&&<div className={flow.attachHelp}>
+      <div className="space-y-2">
+        {memoFieldNames.filter(name=>suggestions[name]).map(name=><p key={name} dir="auto">{suggestions[name]}</p>)}
+        <button type="button" className={linkClass} onClick={event=>{
+          const form=event.currentTarget.form;
+          for (const name of memoFieldNames) {
+            const field=form?.elements.namedItem(name);
+            if (suggestions[name]&&field instanceof HTMLTextAreaElement) field.value=suggestions[name];
+          }
+          setSuggestions({});
+        }}>{t("Appliquer les propositions","طبّق الاقتراحات")}</button>
+      </div>
+    </div>}
+  </div>;
+}
+
+function Drafts({ data,t,lang,ai,run,busy }: {data:Room;t:T;lang:Lang;ai:boolean;run:Command;busy:boolean}) {
   const uri=`/rooms/${data.room.id}/drafts`;
   const formUri=`/rooms/${data.room.id}/official-forms`;
   const [changes,setChanges]=useState<unknown>(null);
@@ -260,36 +410,73 @@ function Drafts({ data,t,run,busy }: {data:Room;t:T;run:Command;busy:boolean}) {
       .catch(()=>{if(active)setLoaded(false);});
     return()=>{active=false;};
   },[formUri]);
-  return <section className={panel}><h2 className="font-bold">{t("Brouillons à vérifier et signer","مسودات للمراجعة والتوقيع")}</h2>
+  const memo= data.items.find(item=>item.title==="Note sur les moyens humains et techniques");
+  const canIdentify=loaded && models.length===0 && data.items.length>0;
+  return <section className={panel}>
+    <h2 className="font-bold">{t("Préparer un document Word","حضّر وثيقة Word")}</h2>
+    <p className={flow.hint}>{t("Téléchargez le brouillon, complétez les champs signalés dans Word, puis ajoutez la version relue à la liste des pièces.", "نزّل المسودة، وأكمل الحقول المشار إليها في Word، ثم أضف النسخة المراجَعة إلى قائمة الوثائق.")}</p>
+    {loaded && !models.some(model=>model.supported) && <p className={flow.hint}>
+      {t("Aucun modèle Word compatible identifié. Les originaux du dossier restent accessibles depuis le dossier complet.",
+         "لم يُعثر على نموذج Word متوافق. يمكنك فتح النماذج الأصلية من الملف الكامل.")}
+    </p>}
     {models.length>0&&<div className="space-y-3 rounded-lg border border-line bg-paper p-3">
       <h3 className="font-bold">{t("Modèles officiels du DCE","النماذج الرسمية لملف المناقصة")}</h3>
-      <ul className="flex flex-wrap gap-2">{models.map(model=><li key={model.filename}><Cite reference={data.room.reference} source={model}/></li>)}</ul>
+      <details className={flow.disclosure}><summary>{t("Consulter les modèles originaux","عرض النماذج الأصلية")}</summary>
+        <ul className="space-y-1">{models.map(model=><li key={model.filename}><Cite reference={data.room.reference} source={model}/></li>)}</ul>
+      </details>
       {data.items.length>0&&models.some(model=>model.supported)&&<Form submit={busy} submitText={t("Préremplir le modèle officiel","تعبئة النموذج الرسمي مبدئيًا")} onSubmit={form=>run(()=>preparation(formUri,"POST",{
         item_id:flat(form,"item"),filename:flat(form,"filename"),individual_company:form.has("individual"),
       }))}>
         <label className="space-y-1 text-xs font-bold">{t("Modèle à préremplir","النموذج المراد تعبئته")}<select name="filename" className={fieldClass}>
           {models.filter(model=>model.supported).map(model=><option key={model.filename} value={model.filename}>{model.filename}</option>)}
         </select></label>
-        <label className="space-y-1 text-xs font-bold">{t("Pièce de la checklist associée","الوثيقة المرتبطة من القائمة")}<select name="item" className={fieldClass}>
+        <label className="space-y-1 text-xs font-bold">{t("Pièce de la checklist associée","الوثيقة المرتبطة من القائمة")}<select name="item" className={fieldClass} required defaultValue="">
+          <option value="" disabled>{t("Sélectionnez l’exigence citée dans le DCE","اختر المتطلب المذكور في الملف الرسمي")}</option>
           {data.items.map(item=><option key={item.id} value={item.id}>{item.title}</option>)}
         </select></label>
         <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" name="individual" required/>
           {t("La société soumissionne seule, en tant que personne morale.","تترشح الشركة منفردة بصفتها شخصًا اعتباريًا.")}</label>
       </Form>}
     </div>}
-    {data.items.length>0&&<Form submit={busy} submitText={t("Générer le brouillon","إنشاء المسودة")} onSubmit={form=>run(()=>preparation(uri,"POST",{
-      item_id:flat(form,"item"),kind:flat(form,"kind"),team:optional(form,"team"),equipment:optional(form,"equipment"),
-    }))}>
-      <label className="space-y-1 text-xs font-bold">{t("Exigence","المتطلب")}<select name="item" className={fieldClass}>{data.items.map(item=><option key={item.id} value={item.id}>{item.title}</option>)}</select></label>
-      <label className="space-y-1 text-xs font-bold">{t("Type de brouillon","نوع المسودة")}<select name="kind" className={fieldClass}>
-        <option value="technical_memo">{t("Note sur les moyens","مذكرة الوسائل")}</option>{loaded&&!models.length&&<option value="company_identification">{t("Fiche d’identité d’entreprise","بطاقة تعريف الشركة")}</option>}
-      </select></label>
-      <Field name="team" label={t("Moyens humains mobilisables","الوسائل البشرية المتاحة")} long/>
-      <Field name="equipment" label={t("Moyens techniques mobilisables","الوسائل التقنية المتاحة")} long/>
-    </Form>}
+    {memo&&<details className={flow.disclosure}>
+      <summary>{t("Rédiger la note sur les moyens","إعداد مذكرة الوسائل")}</summary>
+      <Form submit={busy} submitText={t("Générer le brouillon","إنشاء المسودة")} onSubmit={form=>run(()=>preparation(uri,"POST",{
+        item_id:memo.id,kind:"technical_memo",team:optional(form,"team"),equipment:optional(form,"equipment"),
+        methodology:optional(form,"methodology"),planning:optional(form,"planning"),
+        quality:optional(form,"quality"),references:optional(form,"references"),
+      }))}>
+        <Field name="team" label={t("Équipe, rôles et disponibilité","الفريق والأدوار والتوافر")} long required/>
+        <Field name="equipment" label={t("Matériel, quantités et disponibilité","المعدات والكميات والتوافر")} long required/>
+        <details className={flow.disclosure+" sm:col-span-2"}>
+          <summary>{t("Décrire l’exécution et joindre les références","صف التنفيذ وأضف المراجع")}</summary>
+          <div className={grid}>
+            <Field name="methodology" label={t("Organisation et méthode","التنظيم والمنهجية")} long/>
+            <Field name="planning" label={t("Étapes et délais","المراحل والآجال")} long/>
+            <Field name="quality" label={t("Contrôles et réception","الفحوص والتسليم")} long/>
+            <Field name="references" label={t("Références vérifiables et annexes","مراجع وملحقات قابلة للتحقق")} long/>
+          </div>
+        </details>
+        {ai&&<MemoWritingHelper path={uri+"/rewrite"} t={t} lang={lang}/>}
+      </Form>
+    </details>}
+    {canIdentify&&<details className={flow.disclosure}>
+      <summary>{t("Créer une fiche d’identité","إنشاء بطاقة تعريف الشركة")}</summary>
+      <Form submit={busy} submitText={t("Créer le brouillon d’identité","إنشاء مسودة بطاقة التعريف")} onSubmit={form=>run(()=>preparation(uri,"POST",{
+        item_id:flat(form,"item"),kind:"company_identification",
+      }))}>
+        <label className="space-y-1 text-xs font-bold">{t("Exigence associée","المتطلب المرتبط")}
+          <select name="item" className={fieldClass}>{data.items.map(item=><option key={item.id} value={item.id}>{item.title}</option>)}</select>
+        </label>
+      </Form>
+    </details>}
+    {data.drafts.length>0&&<h3 className="text-sm font-bold">{t("Brouillons enregistrés","المسودات المحفوظة")}</h3>}
     {data.drafts.map(draft=><details key={draft.id} className="rounded-lg border border-line p-3">
       <summary className="min-h-11 cursor-pointer font-semibold">{t("Version","الإصدار")} <bdi dir="ltr">{draft.version}</bdi> · {draft.approved_at?t("Vérifiée, non signée","مراجَعة وغير موقّعة"):t("Brouillon","مسودة")}{draft.official_filename&&<bdi className="ms-2 break-all" dir="ltr">{draft.official_filename}</bdi>}</summary>
-      <p className="whitespace-pre-line break-words text-sm" dir="auto">{draft.text_content}</p>
+      <div className="space-y-2 whitespace-pre-line break-words text-sm" dir="auto">
+        {draft.text_content.split("\n").map((line,index)=>line.startsWith("# ") || line.startsWith("## ")
+          ? <p className="mt-3 font-bold" key={index}>{line.slice(line.indexOf(" ")+1)}</p>
+          : line && <p key={index}>{line}</p>)}
+      </div>
       {draft.missing.length>0&&<ul className="list-inside list-disc text-sm text-muted">{draft.missing.map(value=><li key={value} dir="auto">{value}</li>)}</ul>}
       <details><summary className="min-h-11 cursor-pointer text-sm">{t("Provenance","مصادر البيانات")}</summary><pre className="whitespace-pre-wrap break-all text-xs" dir="auto">{JSON.stringify(draft.provenance,null,2)}</pre></details>
       <div className="flex flex-wrap gap-2">
@@ -297,6 +484,7 @@ function Drafts({ data,t,run,busy }: {data:Room;t:T;run:Command;busy:boolean}) {
         <button className={linkClass} onClick={()=>run(async()=>setChanges(await preparation(`${uri}/${draft.id}/diff`)))}>{t("Comparer les versions","مقارنة الإصدارات")}</button>
         {!draft.approved_at&&<button className={linkClass} disabled={busy||!!draft.missing.length} onClick={()=>{if(window.confirm(t("Approuver cette version non signée ?","الموافقة على هذه النسخة غير الموقعة؟")))run(()=>preparation(`${uri}/${draft.id}/approve`,"POST"));}}>{t("Approuver après revue","اعتماد بعد المراجعة")}</button>}
       </div>
+      <DocumentReview path={`${uri}/${draft.id}/review`} t={t} lang={lang} ai={ai}/>
     </details>)}
     {changes!==null&&<pre className="whitespace-pre-wrap break-all text-xs" dir="auto">{JSON.stringify(changes,null,2)}</pre>}
   </section>;
@@ -339,21 +527,22 @@ function SpreadsheetSuggestions({ path,importPath,vault,t,run,busy }: {path:stri
 
 function Pricing({ data,vault,t,run,busy }: {data:Room;vault:Vault;t:T;run:Command;busy:boolean}) {
   const uri=`/rooms/${data.room.id}/pricing`;
-  const [number,setNumber]=useState("");
+  const [number,setNumber]=useState(data.lines[0]?.number ?? "");
   const line=data.lines.find(row=>row.number===number);
   return <>
-    <section className={panel}><h2 className="font-bold">{t("Chiffrage du lot","تسعير الحصة")}</h2>
+    <section className={panel}><h2 className="font-bold">{t("Totaux de votre offre","تسعير الحصة")}</h2>
       <dl className={grid}>{([["Estimation publiée","التقدير المنشور",data.estimate],["Prix HT","السعر دون الضريبة",data.pricing.ht],
         ["TVA","الضريبة",data.pricing.vat],["Prix TTC","السعر شامل الضريبة",data.pricing.ttc],["Bénéfice brut","الربح الإجمالي",data.pricing.profit]] as const).map(([fr,ar,value])=>
         <div key={fr} className="rounded-lg bg-paper p-3"><dt className="text-xs">{t(fr,ar)}</dt><dd className="font-bold"><bdi dir="ltr">{money(value,t("fr","ar")==="ar")}</bdi></dd></div>
       )}<div className="rounded-lg bg-paper p-3"><dt className="text-xs">{t("Marge sur prix de vente","الهامش على سعر البيع")}</dt><dd><bdi dir="ltr">{data.pricing.margin==null?dash:`${data.pricing.margin} %`}</bdi></dd></div></dl>
       {!data.pricing.complete&&<p className="text-sm" role="status">{t("Totaux provisoires. Certaines quantités, prix ou taux manquent.","المجاميع مؤقتة. بعض الكميات والأسعار أو النسب ناقصة.")}</p>}
-      <div className="flex flex-wrap gap-2">
-        {data.lines.map(row=><button className={linkClass} key={row.id} onClick={()=>setNumber(row.number)} aria-pressed={number===row.number}>
-          <bdi dir="ltr">{row.number}</bdi><span className="ms-2" dir="auto">{row.designation}</span>
-        </button>)}
-        <button className={linkClass} onClick={()=>setNumber("")}>{t("Nouvelle ligne","سطر جديد")}</button>
-      </div>
+      <label className="block max-w-xl space-y-1 text-xs font-bold">
+        {t("Quel article voulez-vous chiffrer ?","أي بند تريد تسعيره؟")}
+        <select className={fieldClass} value={number} onChange={event=>setNumber(event.target.value)}>
+          {data.lines.map(row=><option key={row.id} value={row.number}>{row.number} · {row.designation}</option>)}
+          <option value="">{t("Ajouter un article du bordereau","إضافة بند من جدول الأثمان")}</option>
+        </select>
+      </label>
       <Form key={line?.id??"new"} submit={busy} submitText={t("Enregistrer la ligne","حفظ السطر")} onSubmit={form=>run(()=>preparation(`${uri}/lines`,"PUT",{
         number:flat(form,"number"),designation:flat(form,"description"),quantity:optional(form,"quantity"),unit:optional(form,"unit"),
         unit_cost:optional(form,"cost"),unit_price:optional(form,"price"),vat:optional(form,"vat"),
@@ -361,21 +550,27 @@ function Pricing({ data,vault,t,run,busy }: {data:Room;vault:Vault;t:T;run:Comma
       }))}>
         <Field label={t("N° article","رقم البند")} name="number" value={line?.number} required/>
         <Field label={t("Désignation","الوصف")} name="description" value={line?.designation} required/>
-        <Field label={t("Quantité · à établir si inconnue","الكمية · تحتاج تحديدًا إن كانت مجهولة")} name="quantity" type="number" value={line?.quantity}/>
+        <Field label={t("Quantité · à établir si inconnue","الكمية · تحتاج تحديدًا إن كانت مجهولة")} name="quantity" type="number" value={line?.quantity} required/>
         <Field label={t("Unité","الوحدة")} name="unit" value={line?.unit}/>
-        <Field label={t("Coût unitaire MAD","تكلفة الوحدة بالدرهم")} name="cost" type="number" value={line?.unit_cost}/>
-        <Field label={t("Prix unitaire HT MAD","سعر الوحدة دون الضريبة بالدرهم")} name="price" type="number" value={line?.unit_price}/>
-        <Field label={t("TVA applicable (%) · à confirmer","الضريبة المطبقة (%) · للتأكيد")} name="vat" type="number" value={line?.vat}/>
-        <label className="space-y-1 text-xs font-bold">{t("Fiche technique de l’article","البطاقة التقنية للبند")}<select name="technical" className={fieldClass} defaultValue={line?.technical_version_id??""}>
+        <Field label={t("Prix unitaire HT MAD","سعر الوحدة دون الضريبة بالدرهم")} name="price" type="number" value={line?.unit_price} required/>
+        <Field label={t("TVA applicable (%) · à confirmer","الضريبة المطبقة (%) · للتأكيد")} name="vat" type="number" value={line?.vat} required/>
+        <details className={flow.disclosure+" sm:col-span-2"}>
+          <summary>{t("Fiche technique et coût interne","البطاقة التقنية والتكلفة الداخلية")}</summary>
+          <div className={grid}>
+          <Field label={t("Coût unitaire MAD","تكلفة الوحدة بالدرهم")} name="cost" type="number" value={line?.unit_cost}/>
+          <label className="space-y-1 text-xs font-bold">{t("Fiche technique de l’article","البطاقة التقنية للبند")}<select name="technical" className={fieldClass} defaultValue={line?.technical_version_id??""}>
           <option value="">{dash}</option>{vault.documents.filter(doc=>doc.document_type==="technical").map(doc=><option key={doc.id} value={doc.version_id}>{doc.title}</option>)}
         </select></label>
         <label className="flex min-h-11 items-center gap-2 text-sm"><input name="technical_reviewed" type="checkbox" defaultChecked={line?.technical_reviewed}/>
           {t("Fiche comparée aux prescriptions","تمت مقارنة البطاقة بالمواصفات")}</label>
+          </div>
+        </details>
       </Form>
+      {data.audit.some(issue=>issue.code==="technical_sheet")&&<p className={flow.hint}>{t("Le dossier demande une fiche technique par article. Ouvrez « Fiche technique et coût interne » pour la joindre au bon article.", "يطلب الملف بطاقة تقنية لكل بند. افتح «البطاقة التقنية والتكلفة الداخلية» لإرفاقها بالبند المناسب.")}</p>}
       <button className={linkClass} disabled={!data.pricing.complete||busy} onClick={()=>run(()=>preparationDownload(`${uri}/export`,"chiffrage.zip",true))}>{t("Exporter le chiffrage Excel et PDF","تصدير التسعير بصيغتي Excel وPDF")}</button>
       <SpreadsheetSuggestions path={`${uri}/preview-xlsx`} importPath={`${uri}/import-xlsx`} vault={vault} t={t} run={run} busy={busy}/>
     </section>
-    <section className={panel}><h2 className="font-bold">{t("Hypothèses de coût et de marge","افتراضات التكلفة والهامش")}</h2>
+    <details className={flow.disclosure}><summary>{t("Ajuster les coûts et la marge","ضبط التكاليف والهامش")}</summary>
       <Form submit={busy} submitText={t("Enregistrer les hypothèses","حفظ الافتراضات")} onSubmit={form=>run(()=>preparation(`${uri}/assumptions`,"PUT",{
         transport:optional(form,"transport"),warranty:optional(form,"warranty"),finance:optional(form,"finance"),contingency:optional(form,"contingency"),
         minimum_margin:optional(form,"minimum_margin"),
@@ -385,43 +580,147 @@ function Pricing({ data,vault,t,run,busy }: {data:Room;vault:Vault;t:T;run:Comma
           ["minimum_margin","Marge minimale (%)","الحد الأدنى للهامش (%)"]] as const).map(([name,fr,ar])=>
           <Field key={name} name={name} label={t(fr,ar)} type="number" value={data.assumptions[name]}/>)}
       </Form>
-    </section>
+    </details>
   </>;
 }
 
-function Rfqs({ data,suppliers,vault,t,lang,run,busy,mail }: {data:Room;suppliers:Supplier[];vault:Vault;t:T;lang:Lang;run:Command;busy:boolean;mail:boolean}) {
+function SupplierDiscovery({ t, lang, enabled, onSupplierAdded }: {t:T;lang:Lang;enabled:boolean;onSupplierAdded:()=>Promise<void>}) {
+  const [candidates,setCandidates]=useState<SupplierCandidate[]|null>(null);
+  const [adding,setAdding]=useState<SupplierCandidate|null>(null);
+  const [added,setAdded]=useState<string[]>([]);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState("");
+  return <div className="space-y-3">
+    {!enabled ? <p className={flow.hint}>{t("La recherche web n’a pas encore été configurée.","لم تُفعّل خدمة البحث على الويب بعد.")}</p>
+      : <Form submit={busy} submitText={t("Rechercher des fournisseurs","ابحث عن موردين")} onSubmit={form=>{
+        setError("");setCandidates(null);setBusy(true);
+        void preparation<SupplierCandidate[]>("/suppliers/discover","POST",{
+          category:flat(form,"category"),city:flat(form,"city"),language:lang,
+        }).then(setCandidates).catch(error=>setError(error.message)).finally(()=>setBusy(false));
+      }}>
+        <label className="block space-y-1 text-xs font-bold">{t("Produit ou prestation","المنتج أو الخدمة")}
+          <input name="category" className={fieldClass} minLength={3} maxLength={100} placeholder={t("Ex. commutateurs réseau","مثال: مبدّلات الشبكة")} required/>
+        </label>
+        <label className="block space-y-1 text-xs font-bold">{t("Ville","المدينة")}
+          <select className={fieldClass} name="city">
+            {["Casablanca","Rabat","Tanger","Marrakech","Agadir","Fès","Meknès","Oujda"].map(city=><option key={city}>{city}</option>)}
+          </select>
+        </label>
+        <p className={flow.hint+" sm:col-span-2"}>{t("Seuls le produit ou la prestation et la ville sont transmis pour la recherche. Utilisez une description publique du besoin.","يُرسل وصف المنتج أو الخدمة والمدينة فقط لغرض البحث. استعمل وصفًا عامًا للاحتياج.")}</p>
+      </Form>}
+    {busy&&<p role="status" className={flow.hint}>{t("Recherche des sites fournisseurs…","جارٍ البحث عن مواقع المورّدين…")}</p>}
+    {error&&<p role="alert" className="text-sm text-red-800">{error}</p>}
+    {candidates?.length===0&&<p role="status" className={flow.hint}>{t("Aucune piste suffisamment documentée pour cette recherche.","لم تظهر نتائج موثّقة بما يكفي لهذا البحث.")}</p>}
+    {!!candidates?.length&&<>
+      <p className={flow.hint}>{t("Consultez les sources, puis ajoutez les contacts que vous retenez dans votre répertoire.","راجع المصادر ثم أضف جهات الاتصال التي تختارها إلى مورّديك.")}</p>
+      <ul className={flow.supplierCandidates}>{candidates.map(candidate=><li key={candidate.source_url}>
+        <strong dir="auto">{candidate.name}</strong>
+        <p dir="auto">{candidate.evidence}</p>
+        <a href={candidate.source_url} target="_blank" rel="noopener noreferrer" className="text-sm font-semibold text-greenbrand underline" dir="auto">{candidate.source_title} ↗</a>
+        <button type="button" className={linkClass} disabled={added.includes(candidate.source_url)} onClick={()=>setAdding(candidate)}>
+          {added.includes(candidate.source_url) ? t("Ajouté au répertoire","أُضيف إلى الدليل") : t("Retenir ce fournisseur","اختر هذا المورّد")}
+        </button>
+      </li>)}</ul>
+      {adding&&<div className={panel}>
+        <h3 className="font-bold" dir="auto">{adding.name}</h3>
+        <Form submit={busy} submitText={t("Ajouter le contact vérifié","أضف جهة الاتصال التي تحققت منها")} onSubmit={form=>{
+          const candidate=adding;
+          setError("");setBusy(true);
+          void preparation("/suppliers","POST",{
+            name:candidate.name,city:candidate.city,email:flat(form,"email"),notes:candidate.source_url.slice(0,700),
+            purpose_note:t("Demande de prix pour une consultation","طلب أسعار لمناقصة"),
+          }).then(async()=>{setAdded(current=>[...current,candidate.source_url]);setAdding(null);await onSupplierAdded();})
+            .catch(error=>setError(error.message)).finally(()=>setBusy(false));
+        }}>
+          <Field name="email" label={t("E-mail professionnel vérifié sur le site","بريد مهني تحققت منه على الموقع")} type="email" required/>
+        </Form>
+      </div>}
+    </>}
+  </div>;
+}
+
+function Rfqs({ data,suppliers,vault,t,lang,run,busy,mail,discovery,onSupplierAdded }: {data:Room;suppliers:Supplier[];vault:Vault;t:T;lang:Lang;run:Command;busy:boolean;mail:boolean;discovery:boolean;onSupplierAdded:()=>Promise<void>}) {
   const [selected,setSelected]=useState<Rfq | null>(null);
+  const [supplierMode,setSupplierMode]=useState<"directory"|"web">("directory");
   const [contact,setContact]=useState("");
+  const [importResult,setImportResult]=useState<{imported:number;unmatched:number}|null>(null);
+  const quoteFiles=vault.documents.filter(doc=>doc.scan_status==="clean"&&/\.(xlsx|pdf)$/i.test(doc.filename));
   const uri=selected?`/rfqs/${selected.rfq.id}`:"";
   const delivery:Record<string,string>={
     prepared:t("Préparé","مُحضَّر"),dispatching:t("Envoi en cours","جارٍ الإرسال"),sent:t("Envoyé","أُرسل"),
     ambiguous:t("Statut à vérifier","الحالة تحتاج تحققًا"),blocked:t("Envoi bloqué","الإرسال متوقف"),
   };
   async function reload() { if(uri) setSelected(await preparation<Rfq>(uri)); }
+  const recipients=suppliers.filter(s=>s.contact_id&&!s.opted_out_at);
+  const pendingRecipients=selected?.recipients.filter(r=>r.state==="prepared" && r.email_link) ?? [];
   return <section className={panel}><h2 className="font-bold">{t("Demandes de prix et devis","طلبات الأسعار وعروض المورّدين")}</h2>
-    <Form submit={busy} submitText={t("Préparer une demande de prix","تحضير طلب أسعار")} onSubmit={form=>run(async()=>{
+    <div className={flow.subNav} role="group" aria-label={t("Origine des fournisseurs","مصدر الموردين")}>
+      <button type="button" aria-pressed={supplierMode==="directory"} onClick={()=>setSupplierMode("directory")}>{t("Mes fournisseurs","مورّدو شركتي")}</button>
+      <button type="button" aria-pressed={supplierMode==="web"} onClick={()=>setSupplierMode("web")}>{t("Chercher sur le web","ابحث على الويب")}</button>
+    </div>
+    {supplierMode==="web" ? <SupplierDiscovery t={t} lang={lang} enabled={discovery} onSupplierAdded={onSupplierAdded}/>
+      : recipients.length===0 ? <div className={flow.attachHelp}>
+        <p>{t("Ajoutez un fournisseur avec un contact pour préparer votre première demande de prix.","أضف مورّدًا وبيانات الاتصال به لإعداد أول طلب سعر.")}</p>
+        <Link className={linkClass} href="/preparation?view=suppliers">{t("Ouvrir le répertoire fournisseurs","افتح دليل الموردين")}</Link>
+      </div>
+      : <Form submit={busy} submitText={t("Préparer une demande de prix","تحضير طلب أسعار")} onSubmit={form=>run(async()=>{
       const result=await preparation<{id:string}>(`/rooms/${data.room.id}/rfqs`,"POST",{
         contact_ids:form.getAll("contact"),line_ids:form.getAll("line"),response_due:flat(form,"due"),language:lang,
       });
       setSelected(await preparation<Rfq>(`/rfqs/${result.id}`));
     })}>
       <fieldset className="min-w-0 rounded border border-line p-2"><legend className="text-xs font-bold">{t("Fournisseurs","المورّدون")}</legend>
-        {suppliers.filter(s=>s.contact_id&&!s.opted_out_at).map(s=><label className="flex min-h-11 items-center gap-2 text-sm" key={s.id}><input type="checkbox" name="contact" value={s.contact_id}/>{s.name}</label>)}
+        {recipients.map(s=><label className="flex min-h-11 items-center gap-2 text-sm" key={s.id}><input type="checkbox" name="contact" value={s.contact_id}/>{s.name}</label>)}
       </fieldset>
       <fieldset className="min-w-0 rounded border border-line p-2"><legend className="text-xs font-bold">{t("Lignes du bordereau","بنود جدول الأسعار")}</legend>
         {data.lines.map(line=><label className="flex min-h-11 items-center gap-2 text-sm" key={line.id}><input type="checkbox" name="line" value={line.id} disabled={line.quantity==null}/><span dir="auto">{line.number} · {line.designation}</span></label>)}
       </fieldset>
       <Field label={t("Date de réponse","تاريخ الرد")} name="due" type="date" required/>
-    </Form>
+    </Form>}
     <div className="flex flex-wrap gap-2">{data.rfqs.map(row=><button className={linkClass} key={row.id} onClick={()=>run(async()=>setSelected(await preparation<Rfq>(`/rfqs/${row.id}`)))}>
       <bdi dir="ltr">{row.response_due}</bdi> · {row.state==="approved"?t("Approuvée","معتمدة"):t("Brouillon","مسودة")}
     </button>)}</div>
     {selected&&<>
       <p className="whitespace-pre-line break-words text-sm" dir="auto">{selected.text}</p>
-      <SpreadsheetSuggestions key={selected.rfq.id} path={`${uri}/quotes/preview`} vault={vault} t={t} run={run} busy={busy}/>
+      {selected.rfq.state==="approved"&&quoteFiles.length>0&&<details className={flow.disclosure}>
+        <summary>{t("Importer les lignes d’un devis reçu","استورد بنود عرض السعر المستلم")}</summary>
+        <p className={flow.hint}>{t("Sou9na rapproche les numéros d’articles et lit les prix HT. Confirmez ensuite le prix et la conformité des lignes importées.","تطابق Sou9na أرقام البنود وتقرأ الأسعار دون الضريبة. أكّد بعد ذلك السعر ومطابقة البنود المستوردة.")}</p>
+        <Form submit={busy} submitText={t("Importer pour vérification","استورد للمراجعة")} onSubmit={form=>run(async()=>{
+          const result=await preparation<{imported:number;unmatched:number}>(`${uri}/quotes/import`,"POST",{
+            version_id:flat(form,"quote_file"),contact_id:flat(form,"quote_supplier"),currency:flat(form,"quote_currency").toUpperCase(),
+            expires_on:optional(form,"quote_expiry"),lead_days:optional(form,"quote_lead")===null?null:Number(flat(form,"quote_lead")),
+          });
+          setImportResult(result);await reload();
+        })}>
+          <label className="space-y-1 text-xs font-bold">{t("Devis dans le coffre","عرض السعر في الخزنة")}<select name="quote_file" className={fieldClass} required>
+            {quoteFiles.map(doc=><option key={doc.id} value={doc.version_id}>{doc.title}</option>)}
+          </select></label>
+          <label className="space-y-1 text-xs font-bold">{t("Fournisseur du devis","مورّد عرض السعر")}<select name="quote_supplier" className={fieldClass} required>
+            {selected.recipients.map(recipient=><option key={recipient.contact_id} value={recipient.contact_id}>{recipient.name}</option>)}
+          </select></label>
+          <Field label={t("Devise","العملة")} name="quote_currency" value="MAD" required/>
+          <Field label={t("Valable jusqu’au","صالح إلى")} name="quote_expiry" type="date"/>
+          <Field label={t("Délai en jours","الأجل بالأيام")} name="quote_lead" type="number"/>
+        </Form>
+        {importResult&&<p className={flow.hint} role="status">{t(`${importResult.imported} lignes à vérifier · ${importResult.unmatched} ignorées`,
+          `${importResult.imported} بنود للمراجعة · ${importResult.unmatched} لم تُستورد`)}</p>}
+      </details>}
       <div className="flex flex-wrap gap-2">
         {selected.rfq.state!=="approved"&&<button className={actionClass} disabled={busy} onClick={()=>{if(window.confirm(t("Approuver la demande et ses destinataires ?","اعتماد الطلب والمستلمين؟")))run(async()=>setSelected(await preparation<Rfq>(`${uri}/approve`,"POST")));}}>{t("Approuver la demande","اعتماد الطلب")}</button>}
         <button className={linkClass} onClick={()=>run(()=>preparationDownload(`${uri}/export`,"demande-de-prix.zip",true))}>{t("Exporter la demande","تصدير الطلب")}</button>
+        {mail&&pendingRecipients.length>1&&<button type="button" className={actionClass} disabled={busy} onClick={()=>{
+          if (!window.confirm(t(`Envoyer la demande approuvée par e-mail à ${pendingRecipients.length} destinataires ?`,
+            `إرسال طلب السعر المعتمد إلى ${pendingRecipients.length} جهات اتصال بالبريد؟`))) return;
+          run(async()=>{
+            let failed=false;
+            for (const target of pendingRecipients) {
+              try { await preparation(`${uri}/recipients/${target.contact_id}/send`,"POST",undefined,true); }
+              catch { failed=true; }
+            }
+            await reload();
+            if (failed) throw new Error(t("Certains envois ont échoué. Consultez le statut de chaque destinataire.","تعذّر بعض الإرسال. راجع حالة كل مستلم."));
+          });
+        }}>{t("Envoyer aux destinataires approuvés","أرسل إلى المستلمين المعتمدين")}</button>}
       </div>
       <ul className="divide-y divide-line">{selected.recipients.map(r=><li key={r.contact_id} className="space-y-2 py-3">
         <strong>{r.name}</strong> <span className="text-xs" dir="auto">{delivery[r.state]??r.state}</span>
@@ -468,6 +767,17 @@ function Rfqs({ data,suppliers,vault,t,lang,run,busy,mail }: {data:Room;supplier
         </select></label>
         <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" name="confirmed"/>{t("J’ai vérifié cette ligne","راجعت هذا السطر")}</label>
       </Form>}
+      {!!selected.comparison?.length&&<section className={flow.attachHelp}>
+        <div className="space-y-2">
+          <h3 className="font-bold">{t("Devis complets et confirmés","عروض أسعار مكتملة ومؤكدة")}</h3>
+          <p>{t("Tri par devise, total hors taxe et délai. Les prix restent à vérifier avec le devis source.","الترتيب حسب العملة والإجمالي دون الضريبة وأجل التسليم. راجع الأسعار في عرض السعر الأصلي.")}</p>
+          <ul className="divide-y divide-line">{selected.comparison.map(row=><li key={row.id} className="flex flex-wrap justify-between gap-2 py-2">
+            <strong>{selected.recipients.find(recipient=>recipient.contact_id===row.contact_id)?.name ?? dash}</strong>
+            <span><bdi dir="ltr">{row.total_ht} {row.currency}</bdi>
+              {row.lead_days!=null&&<> · {row.lead_days} {t("jours","يوم")}</>}</span>
+          </li>)}</ul>
+        </div>
+      </section>}
       {selected.quotes.length>0&&<div className="overflow-x-auto"><table className="w-full min-w-[35rem] text-start text-sm">
         <caption className="py-2 text-start font-bold">{t("Comparaison des réponses","مقارنة عروض المورّدين")}</caption>
         <thead><tr>{[t("Fournisseur","المورّد"),t("Article","البند"),t("Prix","السعر"),t("Contrôle","المراجعة")].map(label=><th className="px-2 text-start" key={label} scope="col">{label}</th>)}</tr></thead>
@@ -479,7 +789,10 @@ function Rfqs({ data,suppliers,vault,t,lang,run,busy,mail }: {data:Room;supplier
             <p className="text-xs text-muted">{q.expires_on?<bdi dir="ltr">{q.expires_on}</bdi>:t("Validité à préciser","الصلاحية تحتاج تحديدًا")}</p>
             {[q.brand,q.lead_days!=null?`${q.lead_days} ${t("jours","يوم")}`:null,q.warranty].filter(Boolean).length>0&&
               <p className="text-xs text-muted" dir="auto">{[q.brand,q.lead_days!=null?`${q.lead_days} ${t("jours","يوم")}`:null,q.warranty].filter(Boolean).join(" · ")}</p>}
-            {!q.confirmed_at&&<button className={linkClass} onClick={()=>run(async()=>{await preparation(`${uri}/quotes/${q.id}/lines/${q.price_line_id}/confirm`,"POST");await reload();})}>{t("Confirmer la ligne","تأكيد السطر")}</button>}
+            {(!q.confirmed_at||q.conformity==="unknown")&&<button className={linkClass} disabled={busy} onClick={()=>{
+              if(!window.confirm(t("Avez-vous comparé le prix et la conformité de cette ligne avec le devis ?","هل قارنت السعر والمطابقة مع عرض السعر؟"))) return;
+              run(async()=>{await preparation(`${uri}/quotes/${q.id}/lines/${q.price_line_id}/confirm`,"POST",{conformity:"conforming"});await reload();});
+            }}>{t("Confirmer prix et conformité","أكّد السعر والمطابقة")}</button>}
             {q.confirmed_at && q.expires_on && !q.expired && q.currency==="MAD" && q.conformity==="conforming" &&
               <button className={linkClass} onClick={()=>run(()=>preparation(`${uri}/quotes/${q.id}/lines/${q.price_line_id}/use-cost`,"POST"))}>{t("Utiliser ce coût","استخدام هذه التكلفة")}</button>}
           </td>
@@ -520,138 +833,341 @@ function AlertsView({ list,prefs,t,run,busy }: {list:Notification[];prefs:Record
 }
 
 export default function PreparationPage() {
+  return <Suspense fallback={<BrandLoader label="Ouverture de l’espace…"/>}><PreparationRoute/></Suspense>;
+}
+
+function PreparationRoute() {
+  const query = useSearchParams();
+  const reference = query.get("reference") ?? "";
+  return <PreparationWorkspace key={reference} reference={reference} requestedView={query.get("view")} requestedLot={query.get("lot") ?? ""} requestedSection={query.get("section")}/>;
+}
+
+function PreparationWorkspace({reference, requestedView, requestedLot, requestedSection}: {
+  reference: string; requestedView: string | null; requestedLot: string; requestedSection: string | null;
+}) {
   const [lang,setLang]=useState<Lang>("fr");
+  const [company,setCompany]=useState(false);
   const t:T=(fr,ar)=>lang==="ar"?ar:fr;
   const [view,setView]=useState("room");
-  const [reference,setReference]=useState("");
-  const [lot,setLot]=useState("");
+  const lot=requestedLot;
   const [offer,setOffer]=useState<Opportunity|null>(null);
+  const [companyId,setCompanyId]=useState("");
+  const [offerFailed,setOfferFailed]=useState(false);
   const [room,setRoom]=useState<Room|null>(null);
+  const [lookup,setLookup]=useState<{key:string; failed:boolean}>();
+  const [lookupAttempt,setLookupAttempt]=useState(0);
   const [vault,setVault]=useState<Vault>({types:[],documents:[]});
   const [suppliers,setSuppliers]=useState<Supplier[]>([]);
   const [notifications,setNotifications]=useState<Notification[]>([]);
   const [prefs,setPrefs]=useState<Record<string,Preference>>({});
   const [available,setAvailable]=useState<boolean|null>(null);
   const [mail,setMail]=useState(false);
+  const [discovery,setDiscovery]=useState(false);
+  const [documentAi,setDocumentAi]=useState(false);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
-  const [tab,setTab]=useState("checklist");
+  const [step,setStep]=useState<"papers" | "price" | "review">("papers");
+  const [pieceMode,setPieceMode]=useState<"checklist" | "models" | "vault">("checklist");
+  const [uploadType,setUploadType]=useState<string>();
+  const stepPanel=useRef<HTMLDivElement>(null);
   const [notice,setNotice]=useState("");
 
   useEffect(()=>{
-    const query=new URLSearchParams(window.location.search);
+    setView(requestedView === "vault" || requestedView === "suppliers" || requestedView === "alerts" ? requestedView : "room");
+  }, [requestedView]);
+
+  useEffect(()=>{
+    setStep(requestedSection === "devis" ? "price" : "papers");
+    setPieceMode("checklist");
+  }, [requestedLot, requestedSection]);
+
+  useEffect(()=>{
+    const auth = getAuth();
+    if (!auth) {
+      window.location.replace(loginHref(window.location.pathname, window.location.search));
+      return;
+    }
+    setCompany(auth.role === "entreprise");
     const language:Lang=localStorage.getItem("sou9na-lang")==="ar"?"ar":"fr";
-    setLang(language); document.documentElement.dir=language==="ar"?"rtl":"ltr";
-    const nextView=query.get("view")??"room";
-    const ref=query.get("reference")??"";
-    setView(nextView); setReference(ref); setLot(query.get("lot")??"");
-    if(query.get("section")==="devis") setTab("devis");
+    setLang(language);
+    document.documentElement.dir=language==="ar"?"rtl":"ltr";
+    document.documentElement.lang=language;
     let current=true;
-    void preparation<{enabled:boolean;rfq_email:boolean}>("/capabilities").then(async capability=>{
+    void preparation<{enabled:boolean;rfq_email:boolean;supplier_discovery?:boolean;document_ai?:boolean}>("/capabilities").then(capability=>{
       if(!current) return;
       setAvailable(capability.enabled); setMail(capability.rfq_email);
-      if(!capability.enabled) return;
-      const [stored,contacts,alerts,settings]=await Promise.all([
-        preparation<Vault>("/vault"),preparation<Supplier[]>("/suppliers"),
-        preparation<Notification[]>("/notifications"),preparation<Record<string,Preference>>("/preferences"),
-      ]);
-      if(!current) return;
-      setVault(stored);setSuppliers(contacts);setNotifications(alerts);setPrefs(settings);
-      if(ref) {
-        const detail=await api.opportunityDetail(ref);
-        if(current) setOffer(detail.opportunity);
-      }
+      setDiscovery(capability.supplier_discovery===true);
+      setDocumentAi(capability.document_ai===true);
     }).catch(e=>{if(current){setAvailable(previous=>previous??false);setError(e.message);}});
+    if (reference) void api.opportunityDetail(reference).then(detail=>{
+      if (current) { setOffer(detail.opportunity); setCompanyId(detail.company.company_id); }
+    }).catch(e=>{
+      if (current) { setOfferFailed(true); setError(e.message); }
+    });
     return()=>{current=false;};
-  },[]);
+  },[reference]);
 
-  const run:Command=(command)=>{
+  useEffect(()=>{
+    if (!available) return;
+    let current=true;
+    const load=<Value,>(promise:Promise<Value>, apply:(value:Value)=>void)=>{
+      void promise.then(value=>{if(current) apply(value);}).catch(error=>{
+        if(current) setError(error.message);
+      });
+    };
+    if (view==="vault" || (view==="room" && reference && step!=="review")) load(preparation<Vault>("/vault"),setVault);
+    if (view==="suppliers" || (view==="room" && reference && step==="price")) load(preparation<Supplier[]>("/suppliers"),setSuppliers);
+    if (view==="alerts") {
+      load(preparation<Notification[]>("/notifications"),setNotifications);
+      load(preparation<Record<string,Preference>>("/preferences"),setPrefs);
+    }
+    return()=>{current=false;};
+  },[available,view,reference,step]);
+
+  const selectedLot=offer?.lots?.find(item=>String(item.number)===lot);
+  const roomKey=offer && (!offer.multi_lot || selectedLot)
+    ? new URLSearchParams({reference:offer.id, lot:offer.multi_lot ? lot : "0"}).toString() : "";
+  useEffect(()=>{
+    if (!roomKey || !available || view!=="room") return;
+    let current=true;
+    preparation<Room|null>(`/rooms?${roomKey}`).then(result=>{
+      if (!current) return;
+      setRoom(result);
+      setLookup({key:roomKey,failed:false});
+      if (result?.room.readiness==="ready" && requestedSection!=="devis") setStep("review");
+    }).catch(()=>{
+      if (current) setLookup({key:roomKey,failed:true});
+    });
+    return()=>{current=false;};
+  },[available, roomKey, lookupAttempt, view, requestedSection]);
+
+  const run:Command=(command,showConfirmation=true)=>{
     if(busy) return;
     setBusy(true);setError("");setNotice("");
     void command().then(async()=>{
-      const [stored,contacts,alerts,settings]=await Promise.all([
-        preparation<Vault>("/vault"),preparation<Supplier[]>("/suppliers"),
-        preparation<Notification[]>("/notifications"),preparation<Record<string,Preference>>("/preferences"),
-      ]);
-      setVault(stored);setSuppliers(contacts);setNotifications(alerts);setPrefs(settings);
+      if(view==="vault" || step==="papers" && pieceMode==="vault") setVault(await preparation<Vault>("/vault"));
+      if(view==="suppliers") setSuppliers(await preparation<Supplier[]>("/suppliers"));
+      if(view==="alerts") {
+        const [alerts, settings]=await Promise.all([preparation<Notification[]>("/notifications"),preparation<Record<string,Preference>>("/preferences")]);
+        setNotifications(alerts);setPrefs(settings);
+      }
       if(room) setRoom(await preparation<Room>(`/rooms/${room.room.id}`));
-      setNotice(t("Action terminée.","تم تنفيذ الإجراء."));
-    }).catch(e=>setError(e instanceof Error?e.message:t("Action indisponible.","الإجراء غير متاح.")))
+      if (showConfirmation) setNotice(t("Action terminée.","تم تنفيذ الإجراء."));
+    }).catch(e=>{
+      setError(e instanceof Error?e.message:t("Action indisponible.","الإجراء غير متاح."));
+      requestAnimationFrame(()=>document.getElementById("preparation-error")?.scrollIntoView({block:"center"}));
+    })
       .finally(()=>setBusy(false));
   };
-  const tabs=([["checklist","Checklist","قائمة التحقق"],["documents","Documents","الوثائق"],
-    ["devis","Devis","عروض الأسعار"],["price","Chiffrage","التسعير"],["audit","Contrôle","المراجعة"],["export","Export","التصدير"]] as const);
+  const steps=([
+    ["papers", "Pièces à fournir", "الوثائق المطلوبة"],
+    ["price", "Prix de l’offre", "تسعير العرض"],
+    ["review", "Vérifier et exporter", "المراجعة والتصدير"],
+  ] as const);
+  const tasks=([
+    ["checklist", "Liste des pièces", "قائمة الوثائق"],
+    ["models", "Modèles Word", "نماذج Word"],
+    ["vault", "Ajouter une pièce", "إضافة وثيقة"],
+  ] as const);
   const roomUri=room?`/rooms/${room.room.id}`:"";
   const title=view==="vault"?t("Coffre-fort","الخزنة"):view==="suppliers"?t("Fournisseurs","المورّدون"):view==="alerts"?t("Alertes de préparation","تنبيهات التحضير"):t("Préparer l’offre","تحضير العرض");
-  return <main dir={lang==="ar"?"rtl":"ltr"} className="min-h-screen bg-paper p-3 text-ink sm:p-6">
-    <div className="mx-auto max-w-5xl space-y-4">
-      <header className={panel}>
-        <div className="flex flex-wrap justify-between gap-2"><Link className={linkClass} href="/dashboard">{t("Retour au tableau de bord","العودة إلى لوحة التحكم")}</Link>
-          <button className={linkClass} onClick={()=>{const next=lang==="fr"?"ar":"fr";setLang(next);document.documentElement.dir=next==="ar"?"rtl":"ltr";localStorage.setItem("sou9na-lang",next);}}>{lang==="fr"?"العربية":"Français"}</button>
+  const preparationView=view==="vault" || view==="suppliers" || view==="alerts" ? view : undefined;
+  const checking=!!roomKey && lookup?.key!==roomKey;
+  const lookupFailed=lookup?.key===roomKey && lookup?.failed;
+  const activeRoom=room && lookup?.key===roomKey && !lookup.failed ? room : null;
+  const blockers=activeRoom?.audit.filter(issue=>issue.severity==="blocker") ?? [];
+  const warnings=activeRoom?.audit.filter(issue=>issue.severity!=="blocker") ?? [];
+  const ready=activeRoom?.room.readiness==="ready" && blockers.length===0;
+  const documentBlocker=blockers.find(issue=>["piece","stage","scope","authority","guarantee"].includes(issue.code));
+  const priceBlocker=blockers.find(issue=>["pricing","technical_sheet"].includes(issue.code));
+  const deadlineBlocker=blockers.find(issue=>["deadline","closed"].includes(issue.code));
+  const nextStep=deadlineBlocker ? "review" : documentBlocker ? "papers" : priceBlocker ? "price" : "review";
+  const nextTask=deadlineBlocker ? t("Consulter le contrôle de la date limite","راجع حالة أجل الإيداع")
+    : documentBlocker?.code==="scope" ? t("Confirmer la liste des pièces du DCE","أكّد قائمة الوثائق في ملف المناقصة")
+    : documentBlocker ? t("Compléter les justificatifs du dépôt","استكمل وثائق الإيداع")
+    : priceBlocker ? t("Compléter le bordereau et ses justificatifs","استكمل جدول الأثمان ووثائقه")
+    : ready ? t("Télécharger le dossier à signer","نزّل الملف للتوقيع")
+    : t("Contrôler le dossier avant l’export","راجع الملف قبل التصدير");
+  const onStep=(next:typeof step)=>{
+    setStep(next);
+    if (next==="papers") setPieceMode("checklist");
+    stepPanel.current?.focus({preventScroll:true});
+    if ((stepPanel.current?.getBoundingClientRect().top ?? 0)<100) stepPanel.current?.scrollIntoView({block:"start"});
+  };
+  const stepStatus={
+    papers:documentBlocker ? t("À traiter","تحتاج معالجة") : t("Contrôlées","تمت المراجعة"),
+    price:priceBlocker ? t("À compléter","يحتاج استكمالًا") : t("Complet","مكتمل"),
+    review:ready ? t("ZIP disponible","ملف ZIP متاح") : blockers.length ? t("Export bloqué","التصدير معلّق") : t("À approuver","بانتظار الاعتماد"),
+  };
+
+  function openRoom() {
+    if (!offer || !companyId || !roomKey || checking || lookupFailed) return;
+    run(async()=>{
+      if (!offer.saved) {
+        await api.save(companyId,offer.id,true);
+        setOffer(current=>current ? {...current,saved:true} : current);
+      }
+      const opened=await preparation<Room>("/rooms","POST",{reference:offer.id,lot:offer.multi_lot?Number(lot):null});
+      setRoom(opened);
+    },false);
+  }
+
+  return <CompanyPage lang={lang} section="preparation" label={title} company={company} preparationEnabled={available===true} preparationView={preparationView}
+    onLanguage={()=>{
+      const next=lang==="fr"?"ar":"fr";
+      setLang(next);
+      document.documentElement.dir=next==="ar"?"rtl":"ltr";
+      document.documentElement.lang=next;
+      localStorage.setItem("sou9na-lang",next);
+    }}>
+    <div className={flow.canvas}>
+      {offer && view==="room" ? <header className={flow.tenderHeader}>
+        <div className={flow.headerBar}>
+          <span>{title}<span aria-hidden="true" className={flow.separator}>/</span><bdi dir="ltr">{offer.source_ref}</bdi></span>
+          <Link className={flow.dossierLink} href={opportunityHref(offer.id)}>{t("Dossier complet","الملف الكامل")} <span aria-hidden="true">↗</span></Link>
         </div>
-        <h1 className="font-display text-2xl font-bold sm:text-3xl">{title}</h1>
-        <p className="max-w-xl text-sm text-muted">{t("Sou9na aide à préparer et contrôler. L’entreprise vérifie, signe et dépose elle-même le dossier.",
-          "تساعد Sou9na في التحضير والمراجعة. تتولى الشركة التحقق والتوقيع وإيداع الملف بنفسها.")}</p>
-        {!!reference&&<Link className={linkClass} href={opportunityHref(reference)}>{t("Dossier de la consultation","ملف المناقصة")} <bdi className="ms-2" dir="ltr">{reference}</bdi></Link>}
-        {available&&<nav aria-label={t("Outils","الأدوات")} className="flex flex-wrap gap-2">
-          {([["vault","Coffre-fort","الخزنة"],["suppliers","Fournisseurs","المورّدون"],["alerts","Notifications","التنبيهات"]] as const).map(([key,fr,ar])=>
-            <button className={linkClass} key={key} aria-pressed={view===key} onClick={()=>setView(key)}>{t(fr,ar)}{key==="alerts"&&notifications.some(n=>!n.seen_at)&&" •"}</button>)}
-          {reference&&<button className={linkClass} onClick={()=>setView("room")}>{t("Salle de préparation","مساحة التحضير")}</button>}
-        </nav>}
-      </header>
-      {error&&<p className={panel+" text-red-800"} role="alert">{error}</p>}
+        <h1 dir="auto">{offer.title[lang] || offer.card_title}</h1>
+        {offer.buyer[lang]&&<p className={flow.buyer} dir="auto">{offer.buyer[lang]}</p>}
+        <dl className={flow.facts} data-multi={!!offer.multi_lot}>
+          <div><dt>{t("Date limite de dépôt","آخر أجل للإيداع")}</dt><dd>{offer.deadline ? formatDeadline(offer.deadline,offer.deadline_time,lang) : t("Non établie","غير مؤكّد")}</dd></div>
+          <div><dt>{t("Estimation de l’acheteur","تقدير صاحب الصفقة")}</dt><dd>
+            {offer.multi_lot && !selectedLot ? t("Sélectionnez un lot","اختر حصة")
+              : (offer.multi_lot ? selectedLot?.estimate_mad : offer.amount) == null
+                ? t("Non établie","غير مؤكّد") : formatMoney(offer.multi_lot ? selectedLot?.estimate_mad : offer.amount,lang)}
+          </dd></div>
+          {offer.multi_lot&&<div><dt><label htmlFor="preparation-lot">{t("Quel lot voulez-vous préparer ?","أي حصة تريد تحضيرها؟")}</label></dt>
+            <dd><select id="preparation-lot" disabled={busy} className={flow.lotSelect} value={selectedLot ? lot : ""} onChange={event=>{
+              const url=new URL(window.location.href);
+              if (event.target.value) url.searchParams.set("lot",event.target.value);
+              else url.searchParams.delete("lot");
+              window.history.replaceState(null,"",url);
+              setError("");setNotice("");
+            }}>
+              <option value="">{t("Sélectionner un lot","اختر حصة")}</option>
+              {offer.lots?.map(item=><option key={item.number} value={item.number}>{item.number} · {item.title}</option>)}
+            </select></dd>
+          </div>}
+        </dl>
+      </header> : <header className={flow.heading}>
+        <div>
+          <h1>{title}</h1>
+        </div>
+      </header>}
+      {error&&<p id="preparation-error" className={panel+" text-red-800"} role="alert">{error}</p>}
       {notice&&<p className="text-sm text-greenbrand" role="status">{notice}</p>}
       {available===null&&<p className={panel} role="status">{t("Chargement…","جارٍ التحميل…")}</p>}
       {available===false&&<p className={panel}>{t("Assistant indisponible pour cette session.","المساعد غير متاح في هذه الجلسة.")}</p>}
-      {available&&view==="vault"&&<VaultView data={vault} t={t} run={run} busy={busy}/>}
+      {available&&view==="vault"&&<VaultView data={vault} t={t} lang={lang} ai={documentAi} run={run} busy={busy}/>}
       {available&&view==="suppliers"&&<SuppliersView suppliers={suppliers} t={t} run={run} busy={busy}/>}
       {available&&view==="alerts"&&<AlertsView list={notifications} prefs={prefs} t={t} run={run} busy={busy}/>}
-      {available&&view==="room"&&<>
-        <section className={panel}>
-          {offer?<><h2 className="font-bold" dir="auto">{offer.official_title??offer.title[lang]}</h2>
-            {offer.multi_lot&&<label className="block space-y-1 text-xs font-bold">{t("Lot à préparer","الحصة المراد تحضيرها")}<select className={fieldClass} value={lot} onChange={event=>{setLot(event.target.value);setRoom(null);}}>
-              <option value="">{t("Sélectionner un lot","اختر حصة")}</option>
-              {offer.lots?.map(l=><option key={l.number} value={l.number}>{l.number} · {l.title}</option>)}
-            </select></label>}
-            {!room&&<button className={actionClass} disabled={busy||(offer.multi_lot&&!lot)} onClick={()=>run(async()=>{
-              setRoom(await preparation<Room>("/rooms","POST",{reference,lot:offer.multi_lot?Number(lot):null}));
-            })}>{t("Ouvrir la salle de préparation","فتح مساحة التحضير")}</button>}
-          </>:<p className="text-sm">{reference?t("Chargement de la consultation…","جارٍ تحميل المناقصة…"):t("Ouvrez une consultation suivie depuis Mes dossiers.","افتح مناقصة تتابعها من «ملفاتي».")}</p>}
-          {room&&<nav className="flex flex-wrap gap-2" aria-label={t("Sections de préparation","أقسام التحضير")}>
-            {tabs.map(([key,fr,ar])=><button key={key} className={tab===key?actionClass:linkClass} aria-pressed={tab===key} onClick={()=>setTab(key)}>{t(fr,ar)}</button>)}
-          </nav>}
+      {available&&view==="room"&&!reference&&<section className={panel}>
+        <h2 className="font-bold">{t("Choisissez le marché à préparer", "اختر الصفقة المراد تحضيرها")}</h2>
+        <Link className={actionClass} href="/offres">{t("Voir les offres", "عرض الفرص")}</Link>
+      </section>}
+      {available&&view==="room"&&reference&&!offer&&<section className={panel}>
+        {offerFailed
+          ? <Link className={linkClass} href="/offres">{t("Retour aux offres","العودة إلى العروض")}</Link>
+          : <p role="status" className={flow.hint}>{t("Chargement de la consultation…","جارٍ تحميل المناقصة…")}</p>}
+      </section>}
+      {available&&view==="room"&&offer&&!activeRoom&&<section className={flow.start}>
+        <div>
+          <h2>{lookupFailed ? t("Dossier temporairement inaccessible","الملف غير متاح مؤقتًا")
+            : checking ? t("Recherche de votre dossier…","جارٍ البحث عن ملفك…")
+            : !roomKey ? t("Choisissez le lot à préparer","اختر الحصة التي تريد تحضيرها")
+            : t("Dossier à créer","ملف جديد")}</h2>
+          {!checking&&<p>{lookupFailed ? t("Réessayez pour reprendre la préparation enregistrée.","أعد المحاولة لاستئناف التحضير المحفوظ.")
+            : !roomKey ? t("Chaque lot a ses propres pièces, quantités et prix.","لكل حصة وثائقها وكمياتها وأسعارها.")
+            : t("La préparation commence par les pièces à joindre au dépôt, avec leurs références dans le DCE.","يبدأ التحضير بالوثائق الواجب إرفاقها، مع الإحالات إلى ملف المناقصة.")}</p>}
+        </div>
+        {lookupFailed ? <button className={linkClass} type="button" onClick={()=>{setLookup(undefined);setLookupAttempt(value=>value+1);}}>{t("Réessayer","إعادة المحاولة")}</button>
+          : !checking&&roomKey&&<button className={actionClass} type="button" disabled={busy} onClick={openRoom}>
+            {busy ? t("Ouverture du dossier…","جارٍ فتح الملف…") : t("Démarrer la préparation","ابدأ التحضير")}
+          </button>}
+      </section>}
+      {available&&view==="room"&&activeRoom&&<>
+        <section className={flow.statusBand} data-tone={ready?"ready":blockers.length?"attention":"neutral"}>
+          <div>
+            <div className={flow.statusLine}>
+              <h2>{ready ? t("Prêt à exporter","جاهز للتصدير") : t("Préparation en cours","التحضير جارٍ")}</h2>
+              {!!blockers.length&&<span>{blockers.length===1 ? t("1 blocage avant export","عائق واحد قبل التصدير")
+                : t(`${blockers.length} blocages avant export`, `${blockers.length} عوائق قبل التصدير`)}</span>}
+            </div>
+            <p>{nextTask}</p>
+          </div>
+          {step!==nextStep&&<button className={linkClass} type="button" onClick={()=>onStep(nextStep)}>{t("Reprendre ici","استئناف من هنا")}</button>}
         </section>
-        {room&&tab==="checklist"&&<Checklist data={room} vault={vault} t={t} run={run} busy={busy}/>}
-        {room&&tab==="documents"&&<Drafts data={room} t={t} run={run} busy={busy}/>}
-        {room&&tab==="devis"&&<Rfqs data={room} suppliers={suppliers} vault={vault} t={t} lang={lang} run={run} busy={busy} mail={mail}/>}
-        {room&&tab==="price"&&<Pricing data={room} vault={vault} t={t} run={run} busy={busy}/>}
-        {room&&tab==="audit"&&<section className={panel}><h2 className="font-bold">{t("Contrôle avant dépôt","المراجعة قبل الإيداع")}</h2>
-          <details className="rounded-lg border border-line p-3">
-            <summary className="min-h-11 cursor-pointer font-semibold">{t("Date d’ouverture publiée","تاريخ فتح الأظرفة المنشور")}
-              {room.room.opening_date&&<bdi dir="ltr"> · {room.room.opening_date}</bdi>}</summary>
-            <Cite reference={reference} source={room.room.opening_source}/>
+        <div className={flow.workArea}>
+        <nav className={flow.stepNav} aria-label={t("Étapes de préparation","مراحل التحضير")}>
+          {steps.map(([key,fr,ar])=><button type="button" key={key} aria-current={step===key?"step":undefined} aria-label={t(fr,ar)} onClick={()=>onStep(key)}>
+            <span><strong>{t(fr,ar)}</strong><small>{stepStatus[key]}</small></span>
+          </button>)}
+        </nav>
+        <div className={flow.stepPanel} ref={stepPanel} tabIndex={-1}>
+        {step==="papers"&&<>
+          <div className={flow.subNav} role="group" aria-label={t("Documents de l’offre","وثائق العرض")}>
+            {tasks.map(([key,fr,ar])=><button type="button" key={key} aria-pressed={pieceMode===key} onClick={()=>{setUploadType(undefined);setPieceMode(key);}}>{t(fr,ar)}</button>)}
+          </div>
+          {pieceMode==="checklist"&&<Checklist data={activeRoom} vault={vault} t={t} run={run} busy={busy} onPricing={()=>onStep("price")}
+            onUpload={type=>{setUploadType(type);setPieceMode("vault");stepPanel.current?.focus();}}/>}
+          {pieceMode==="models"&&<Drafts data={activeRoom} t={t} lang={lang} ai={documentAi} run={run} busy={busy}/>}
+          {pieceMode==="vault"&&<VaultView data={vault} t={t} lang={lang} ai={documentAi} run={run} busy={busy} requestedType={uploadType}/>}
+          <div className={flow.nextActions}>
+            <button type="button" className={actionClass} onClick={()=>onStep("price")}>{t("Passer au prix de l’offre","الانتقال إلى تسعير العرض")}</button>
+          </div>
+        </>}
+        {step==="price"&&<>
+          <section className={panel}><div className={flow.stepHeading}><div><h2>{t("Compléter votre bordereau","أكمل جدول الأثمان")}</h2>
+            <p>{t("Pour chaque article, indiquez la quantité, le prix unitaire hors taxe et la TVA applicable.", "لكل بند، أدخل الكمية وسعر الوحدة دون الضريبة ونسبة الضريبة المطبقة.")}</p></div></div></section>
+          <Pricing data={activeRoom} vault={vault} t={t} run={run} busy={busy}/>
+          <details className={flow.disclosure} open={requestedSection==="devis" ? true : undefined}>
+            <summary>{t("Outils de prix · devis fournisseurs","أدوات التسعير · عروض المورّدين")}</summary>
+            <Rfqs data={activeRoom} suppliers={suppliers} vault={vault} t={t} lang={lang} run={run} busy={busy} mail={mail} discovery={discovery}
+              onSupplierAdded={async()=>setSuppliers(await preparation<Supplier[]>("/suppliers"))}/>
+          </details>
+          <div className={flow.nextActions}>
+            <button type="button" className={linkClass} onClick={()=>onStep("papers")}>{t("Retour aux pièces","العودة إلى الوثائق")}</button>
+            <button type="button" className={actionClass} onClick={()=>onStep("review")}>{t("Vérifier le dossier","مراجعة الملف")}</button>
+          </div>
+        </>}
+        {step==="review"&&<section className={panel}>
+          <div className={flow.stepHeading}><div><h2>{t("Vérifier avant l’export","راجع الملف قبل التصدير")}</h2>
+            <p>{t("Traitez les points bloquants, puis exportez le ZIP à relire et signer.", "عالج النقاط المانعة، ثم صدّر الملف لمراجعته وتوقيعه.")}</p></div></div>
+          {blockers.length ? <div className={flow.attention}>
+            <h3>{t("À résoudre pour exporter","ما يجب معالجته لتصدير الملف")}</h3>
+            <ul className={flow.blockerList}>{blockers.map((issue,index)=><li key={issue.code+index}>
+              <p dir="auto">{issue.message}</p><Cite reference={reference} source={issue.source}/>
+            </li>)}</ul>
+            <div className={flow.nextActions}>
+              {blockers.some(issue=>["piece","stage","scope","authority","guarantee"].includes(issue.code))&&<button className={linkClass} type="button" onClick={()=>{setPieceMode("checklist");onStep("papers");}}>{t("Corriger les pièces","استكمال الوثائق")}</button>}
+              {blockers.some(issue=>["pricing","technical_sheet"].includes(issue.code))&&<button className={linkClass} type="button" onClick={()=>onStep("price")}>{t("Compléter le prix ou les fiches","إكمال التسعير أو البطاقات")}</button>}
+            </div>
+          </div> : <p className={flow.hint} role="status">{t("Les contrôles disponibles sont satisfaits.","تم اجتياز الفحوص المتاحة.")}</p>}
+          {warnings.map((issue,index)=><p key={issue.code+index} dir="auto" className={flow.hint}>{issue.message}</p>)}
+          <details className={flow.disclosure}>
+            <summary>{t("Renseigner la date d’ouverture publiée","إدخال تاريخ فتح الأظرفة المنشور")}
+              {activeRoom.room.opening_date&&<bdi dir="ltr"> · {activeRoom.room.opening_date}</bdi>}</summary>
+            <Cite reference={activeRoom.room.reference} source={activeRoom.room.opening_source}/>
             <Form submit={busy} submitText={t("Confirmer la date citée","تأكيد التاريخ الموثّق")} onSubmit={form=>run(()=>preparation(`${roomUri}/opening`,"PUT",{
               opening_date:flat(form,"opening"),filename:flat(form,"filename"),page:optional(form,"page")===null?null:Number(flat(form,"page")),article:optional(form,"article"),
             }))}>
-              <Field name="opening" type="date" label={t("Date d’ouverture","تاريخ الفتح")} value={room.room.opening_date} required/>
-              <Field name="filename" label={t("Nom de la pièce citée","اسم الوثيقة المصدر")} value={room.room.opening_source?.filename} required/>
-              <Field name="page" type="number" label={t("Page","الصفحة")} value={room.room.opening_source?.pages?String(room.room.opening_source.pages):null}/>
-              <Field name="article" label={t("Article","المادة")} value={room.room.opening_source?.article}/>
+              <Field name="opening" type="date" label={t("Date d’ouverture","تاريخ الفتح")} value={activeRoom.room.opening_date} required/>
+              <Field name="filename" label={t("Nom de la pièce citée","اسم الوثيقة المصدر")} value={activeRoom.room.opening_source?.filename} required/>
+              <Field name="page" type="number" label={t("Page","الصفحة")} value={activeRoom.room.opening_source?.pages?String(activeRoom.room.opening_source.pages):null}/>
+              <Field name="article" label={t("Article","المادة")} value={activeRoom.room.opening_source?.article}/>
             </Form>
           </details>
-          {room.audit.length===0&&<p className="text-sm">{t("✓ Contrôles disponibles satisfaits.","✓ اجتياز الفحوص المتاحة.")}</p>}
-          {room.audit.map((issue,index)=><div key={issue.code+index} className="space-y-1 border-t border-line py-2 text-sm">
-            <p dir="auto">{issue.severity==="blocker"?"×":"!"} {issue.message}</p><Cite reference={reference} source={issue.source}/>
-          </div>)}
-          <button className={actionClass} disabled={busy||room.audit.some(issue=>issue.severity==="blocker")} onClick={()=>{if(window.confirm(t("Approuver la préparation du dossier ?","اعتماد جاهزية الملف؟")))run(()=>preparation(`${roomUri}/approve`,"POST"));}}>
-            {room.room.readiness==="ready"?t("✓ Préparation approuvée","✓ تم اعتماد التحضير"):t("Approuver la préparation","اعتماد التحضير")}</button>
+          <div className={flow.nextActions}>
+            {ready ? <button type="button" className={actionClass} disabled={busy} onClick={()=>run(()=>preparationDownload(`${roomUri}/export`,"dossier-a-verifier.zip",true))}>
+              {t("Télécharger le ZIP","تنزيل ملف ZIP")}
+            </button> : <button type="button" className={actionClass} disabled={busy||blockers.length>0} onClick={()=>{
+              if(window.confirm(t("Approuver la préparation du dossier ?","اعتماد جاهزية الملف؟")))run(()=>preparation(`${roomUri}/approve`,"POST"));
+            }}>{t("Approuver la préparation","اعتماد التحضير")}</button>}
+          </div>
+          <p className={flow.hint}>{t("Le ZIP contient les pièces et le chiffrage. La signature et le dépôt sont effectués par votre entreprise.", "يضم ZIP الوثائق والتسعير. تتولى الشركة توقيع العرض وإيداعه.")}</p>
         </section>}
-        {room&&tab==="export"&&<section className={panel}><h2 className="font-bold">{t("Exporter le dossier à déposer","تصدير الملف للإيداع")}</h2>
-          <p className="text-sm text-muted">{t("ZIP avec bordereau, pièces jointes, manifeste et rapport. Vérifiez les enveloppes et signez les pièces requises avant le dépôt.",
-            "ملف ZIP يتضمن جدول الأسعار والوثائق والجرد والتقرير. راجع الأظرفة ووقّع الوثائق اللازمة قبل الإيداع.")}</p>
-          <button className={actionClass} disabled={busy||room.room.readiness!=="ready"} onClick={()=>run(()=>preparationDownload(`${roomUri}/export`,"dossier-a-verifier.zip",true))}>{t("Télécharger le ZIP","تنزيل ملف ZIP")}</button>
-        </section>}
+        </div>
+        </div>
       </>}
     </div>
-  </main>;
+  </CompanyPage>;
 }

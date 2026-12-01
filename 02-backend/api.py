@@ -17,12 +17,13 @@ import time
 import uuid
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 from starlette.requests import Request
@@ -259,6 +260,38 @@ class CompanyPDF(BaseModel):
     content_base64: str = Field(max_length=2_796_204)
 
 
+class CompanyDocumentDetails(BaseModel):
+    document_type: Literal["cnss", "fiscal", "rc", "ice", "qualification", "certification",
+                           "reference", "authority", "financial", "insurance", "other"]
+    issued_on: date | None = None
+    expires_on: date | None = None
+
+
+class CompanyDocumentUpload(CompanyPDF, CompanyDocumentDetails):
+    pass
+
+
+COMPANY_DOCUMENT_FIELDS = "sha256, filename, document_type, issued_on, expires_on, uploaded_at"
+COMPANY_DOCUMENT_HEADERS = {"Cache-Control": "private, no-store"}
+
+
+def _validate_company_document_dates(details: CompanyDocumentDetails) -> None:
+    if details.issued_on and details.expires_on and details.expires_on < details.issued_on:
+        raise HTTPException(422, "La date d’expiration précède la date de délivrance.")
+
+
+def _decode_company_pdf(document: CompanyPDF) -> tuple[str, str, bytes]:
+    filename = document.filename.strip()
+    try:
+        pdf = base64.b64decode(document.content_base64, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise HTTPException(422, "Fichier PDF invalide.") from exc
+    if (not filename.lower().endswith(".pdf") or not pdf.startswith(b"%PDF-")
+            or len(pdf) > 2_097_152 or any(c in filename for c in "/\\") or not filename.isprintable()):
+        raise HTTPException(422, "Chaque pièce doit être un PDF de 2 Mio maximum.")
+    return hashlib.sha256(pdf).hexdigest(), filename, pdf
+
+
 class OnboardingBody(BaseModel):
     password: str
     company_name: str
@@ -301,9 +334,10 @@ class ProfilePatch(BaseModel):
     qualification: str | None = None
     experience_years: int | None = None
     references_projets: list[dict[str, Any]] | None = None
-    ice: str | None = None
-    rc: str | None = None
-    if_fiscal: str | None = None
+    ice: str | None = Field(default=None, max_length=32)
+    rc: str | None = Field(default=None, max_length=64)
+    if_fiscal: str | None = Field(default=None, max_length=32)
+    cnss_number: str | None = Field(default=None, max_length=32)
     website: str | None = None
     linkedin: str | None = None
     prefers_types: list[str] | None = None
@@ -696,6 +730,7 @@ async def run_pipeline_endpoint(_user: dict[str, Any] = Depends(require_admin)) 
     return await _execute_pipeline()
 
 
+@app.get("/api/sectors", include_in_schema=False)
 @app.get("/sectors")
 def list_sectors() -> list[dict[str, Any]]:
     """Référentiel secteurs FR/AR (public : utilisé par l'onboarding)."""
@@ -713,14 +748,16 @@ def health() -> dict[str, str]:
 
 @app.get("/api/profile", include_in_schema=False)
 @app.get("/profile")
-def get_profile(company: dict[str, Any] = Depends(require_entreprise)) -> dict[str, Any]:
+def get_profile(response: Response, company: dict[str, Any] = Depends(require_entreprise)) -> dict[str, Any]:
+    response.headers.update(COMPANY_DOCUMENT_HEADERS)
     return _public_company(company)
 
 
 @app.patch("/api/profile", include_in_schema=False)
 @app.patch("/profile")
-def patch_profile(patch: ProfilePatch,
+def patch_profile(patch: ProfilePatch, response: Response,
                   company: dict[str, Any] = Depends(require_entreprise)) -> dict[str, Any]:
+    response.headers.update(COMPANY_DOCUMENT_HEADERS)
     company_id = str(company["id"])
     if any(v is not None for v in (patch.name, patch.sectors, patch.keywords,
                                    patch.regions, patch.size, patch.alert_min_score)):
@@ -755,6 +792,81 @@ def patch_profile(patch: ProfilePatch,
             logging.getLogger(__name__).exception("Profile matching refresh failed for %s", company_id)
             raise HTTPException(503, "Profil enregistré. Le recalcul des décisions a échoué. Réessayez d’enregistrer.") from exc
     return _public_company(saved)
+
+
+@app.get("/api/profile/documents")
+def list_profile_documents(response: Response,
+                           company: dict[str, Any] = Depends(require_entreprise)) -> list[dict[str, Any]]:
+    response.headers.update(COMPANY_DOCUMENT_HEADERS)
+    return db.query(
+        f"""SELECT {COMPANY_DOCUMENT_FIELDS} FROM public.company_documents
+            WHERE company_id = %s ORDER BY uploaded_at DESC, sha256""",
+        (str(company["id"]),),
+    )
+
+
+@app.post("/api/profile/documents", status_code=201)
+def upload_profile_document(body: CompanyDocumentUpload, response: Response,
+                            company: dict[str, Any] = Depends(require_entreprise)) -> dict[str, Any]:
+    _validate_company_document_dates(body)
+    digest, filename, pdf = _decode_company_pdf(body)
+    rows = db.query(
+        f"""INSERT INTO public.company_documents
+                (company_id, sha256, filename, pdf, document_type, issued_on, expires_on)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (company_id, sha256) DO NOTHING
+            RETURNING {COMPANY_DOCUMENT_FIELDS}""",
+        (str(company["id"]), digest, filename, pdf, body.document_type, body.issued_on, body.expires_on),
+    )
+    if not rows:
+        raise HTTPException(409, "Ce PDF est déjà déposé. Modifiez sa catégorie ou ses dates dans la liste.")
+    response.headers.update(COMPANY_DOCUMENT_HEADERS)
+    return rows[0]
+
+
+@app.patch("/api/profile/documents/{digest}")
+def update_profile_document(digest: str, body: CompanyDocumentDetails, response: Response,
+                            company: dict[str, Any] = Depends(require_entreprise)) -> dict[str, Any]:
+    _validate_company_document_dates(body)
+    rows = db.query(
+        f"""UPDATE public.company_documents
+            SET document_type = %s, issued_on = %s, expires_on = %s
+            WHERE company_id = %s AND sha256 = %s RETURNING {COMPANY_DOCUMENT_FIELDS}""",
+        (body.document_type, body.issued_on, body.expires_on, str(company["id"]), digest),
+    )
+    if not rows:
+        raise HTTPException(404, "Pièce introuvable.")
+    response.headers.update(COMPANY_DOCUMENT_HEADERS)
+    return rows[0]
+
+
+@app.get("/api/profile/documents/{digest}")
+def download_profile_document(digest: str, company: dict[str, Any] = Depends(require_entreprise)) -> Response:
+    rows = db.query(
+        "SELECT filename, pdf FROM public.company_documents WHERE company_id = %s AND sha256 = %s",
+        (str(company["id"]), digest),
+    )
+    if not rows:
+        raise HTTPException(404, "Pièce introuvable.")
+    return Response(
+        content=bytes(rows[0]["pdf"]),
+        media_type="application/pdf",
+        headers={
+            **COMPANY_DOCUMENT_HEADERS,
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(rows[0]['filename'], safe='')}",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@app.delete("/api/profile/documents/{digest}", status_code=204)
+def delete_profile_document(digest: str, company: dict[str, Any] = Depends(require_entreprise)) -> Response:
+    if not db.execute(
+        "DELETE FROM public.company_documents WHERE company_id = %s AND sha256 = %s",
+        (str(company["id"]), digest),
+    ):
+        raise HTTPException(404, "Pièce introuvable.")
+    return Response(status_code=204, headers=COMPANY_DOCUMENT_HEADERS)
 
 
 @app.get("/opportunities")
@@ -1472,17 +1584,7 @@ def onboarding_confirm(token: str, body: OnboardingBody,
         raise HTTPException(409, "Un compte existe déjà pour cet email.")
     if len(body.keywords) > 15:
         raise HTTPException(422, "15 mots-clés maximum.")
-    pieces = []
-    for document in body.company_documents:
-        filename = document.filename.strip()
-        try:
-            pdf = base64.b64decode(document.content_base64, validate=True)
-        except (ValueError, binascii.Error) as exc:
-            raise HTTPException(422, "Fichier PDF invalide.") from exc
-        if (not filename.lower().endswith(".pdf") or not pdf.startswith(b"%PDF-")
-                or len(pdf) > 2_097_152 or any(c in filename for c in "/\\\x00")):
-            raise HTTPException(422, "Chaque pièce doit être un PDF de 2 Mio maximum.")
-        pieces.append((hashlib.sha256(pdf).hexdigest(), filename, pdf))
+    pieces = [_decode_company_pdf(document) for document in body.company_documents]
     if pieces and not db.query("SELECT to_regclass('public.company_documents') AS table_name")[0]["table_name"]:
         raise HTTPException(503, "Le dépôt de pièces est temporairement indisponible.")
     lang = "ar" if body.lang == "ar" else "fr"

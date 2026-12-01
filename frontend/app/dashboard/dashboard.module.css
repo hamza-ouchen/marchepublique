@@ -13,15 +13,15 @@
 
 .skip { position: fixed; z-index: 100; inset-block-start: 8px; inset-inline-start: 8px; translate: 0 -150%; padding: 10px 16px; background: white; border-radius: 6px; }
 .skip:focus { translate: 0; }
-.sidebar { min-inline-size: 0; padding: 23px 14px; background: #132d24; color: #d1e0d9; }
+.sidebar { position: sticky; inset-block-start: 0; align-self: start; z-index: 20; min-inline-size: 0; min-block-size: 100dvh; padding: 23px 14px; background: #132d24; color: #d1e0d9; }
 .brand { display: flex; align-items: center; gap: 11px; margin: 1px 10px 34px; color: #f4f9f4; font: 650 28px/1 "Fraunces", Georgia, serif; letter-spacing: -.045em; }
 .brandMark { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; background: #c5ead4; }
 .brandMark span { width: 15px; height: 15px; border: 3px solid #216048; rotate: 45deg; }
 .nav, .toolNav { display: grid; align-content: start; gap: 4px; }
 .mobileTools { display: none; }
-.nav button, .toolNav a { display: flex; align-items: center; gap: 9px; color: inherit; min-block-size: 44px; border: 1px solid transparent; border-radius: 9px; padding: 8px 10px; text-align: start; line-height: 1.25; font-size: 13px; font-weight: 550; }
-.nav button:hover, .toolNav a:hover { background: #1d3b2e; color: #fff; }
-.nav button[aria-current] { color: #f1fff7; background: #234a39; border-color: #365f50; font-weight: 650; }
+.nav :is(button,a), .toolNav a { display: flex; align-items: center; gap: 9px; color: inherit; min-block-size: 44px; border: 1px solid transparent; border-radius: 9px; padding: 8px 10px; text-align: start; line-height: 1.25; font-size: 13px; font-weight: 550; }
+.nav :is(button,a):hover, .toolNav a:hover { background: #1d3b2e; color: #fff; }
+.nav :is(button,a)[aria-current], .toolNav a[aria-current], .mobileTools a[aria-current] { color: #f1fff7; background: #234a39; border-color: #365f50; font-weight: 650; }
 .nav svg, .toolNav svg { flex: 0 0 auto; color: #9ac4ab; }
 .nav small { margin-inline-start: auto; border-radius: 4px; background: #345644; color: #ecf8ef; padding: 2px 5px; font-size: 10px; }
 .toolNav { margin-top: 23px; border-top: 1px solid #365147; padding-top: 16px; }
@@ -140,6 +140,10 @@
 .offerNext { min-inline-size: 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
 .offerNext strong { font-weight: 700; margin-inline-end: 3px; color: #1e5740; }
 .offerNext > span { display: inline-block; margin-block-start: 3px; font-weight: 650; color: #304a3d; }
+.offerChecks { margin-block: 4px 9px; }
+.offerChecks :global(.decision-statuses) { margin-block: 0; }
+.offerChecks p { margin-block-start: 5px; color: #684b2f; font-size: 12px; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.offerChecks strong { margin-inline-end: 3px; }
 .analysisButton { flex-shrink: 0; background: #1b5a45; color: white; }
 .analysisButton:hover { background: #114531; }
 .dossierPrep { border: 1px solid #d8e5dc; color: var(--green); background: #f1f7f2; font-size: 11px; }
@@ -180,25 +184,30 @@
   .workspace { grid-template-columns: 190px minmax(0, 1fr); }
   .overviewGrid { grid-template-columns: minmax(0, 1fr) minmax(190px, 27%); gap: 12px; }
   .listControls { align-items: start; }
-  .nav button, .toolNav a { gap: 6px; padding-inline: 7px; }
+  .nav :is(button,a), .toolNav a { gap: 6px; padding-inline: 7px; }
 }
 @media (max-width: 980px) {
   .workspace { grid-template-columns: minmax(0, 1fr); }
-  .sidebar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 13px; padding: 9px 13px; }
+  .workspace:has(> .sidebar) { grid-template-rows: max-content minmax(0, 1fr); }
+  .sidebar { min-block-size: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 13px; padding: 9px 13px; }
+  .list { scroll-margin-block-start: 100px; }
+  .main[id="company-content"], .main[id="company-content"] section[id] { scroll-margin-block-start: 100px; }
   .brand { margin: 0 4px; font-size: 26px; }
   .nav, .toolNav { display: flex; flex-wrap: wrap; }
   .nav { flex: 1; }
   .toolNav { border: 0; padding: 0; margin: 0; }
   .toolNav p { display: none; }
-  .nav button, .toolNav a { min-block-size: 38px; }
+  .nav :is(button,a), .toolNav a { min-block-size: 38px; }
 }
 @media (max-width: 690px) {
   .overviewGrid { grid-template-columns: minmax(0, 1fr); }
+  .list { scroll-margin-block-start: 145px; }
+  .main[id="company-content"], .main[id="company-content"] section[id] { scroll-margin-block-start: 145px; }
   .rail { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .headerTools { margin-inline-start: auto; }
   .breadcrumb { display: none; }
   .nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); flex-basis: 100%; order: 2; }
-  .nav button { display: flex; flex-direction: column; justify-content: center; text-align: center; position: relative; font-size: 11px; min-block-size: 52px; }
+  .nav :is(button,a) { display: flex; flex-direction: column; justify-content: center; text-align: center; position: relative; font-size: 11px; min-block-size: 52px; }
   .nav small { position: absolute; inset-inline-end: 5px; inset-block-start: 4px; }
   .toolNav { display: none; }
   .mobileTools { position: relative; display: block; margin-inline-start: auto; color: #e4f4e8; font-size: 12px; }
@@ -240,3 +249,7 @@
 .digestItems li div { flex: 1 1 230px; }
 .digestItems bdi { font-size: 11px; color: var(--muted); }
 .digestItems h3 { font-family: inherit; font-size: 14px; font-weight: 700; }
+
+.workspace.withoutSidebar { grid-template-columns: minmax(0, 1fr); }
+.breadcrumb a { color: #245840; font-weight: 650; }
+.breadcrumb a:hover { text-decoration: underline; }
