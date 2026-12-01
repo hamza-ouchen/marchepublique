@@ -14,7 +14,9 @@ import { api } from "@/lib/api";
 import type { Lang, Opportunity } from "@/lib/types";
 
 type Locator = { filename?: string; article?: string; pages?: string; initial_stage?: string; check?: string };
-type VaultDoc = { id: string; version_id: string; title: string; filename: string; status: string; document_type: string; expiry_date?: string; scan_status: string };
+type VaultDoc = { id: string; version_id: string; title: string; filename: string; status: string; document_type: string;
+  issuer?: string | null; issue_date?: string | null; expiry_date?: string | null; expiry_not_applicable?: boolean;
+  notes?: string | null; scan_status: string };
 type Vault = { types: { code: string; label_fr: string; label_ar: string }[]; documents: VaultDoc[] };
 type Item = { id: string; title: string; requirement: string; source: Locator; stage: string; assignee?: string; due_date?: string; comments?: string; document_version_id?: string; confirmation?: string; document_status: string };
 type Line = { id: string; number: string; designation: string; quantity: string | null; unit: string | null; unit_price: string | null; unit_cost: string | null; vat: string | null; technical_version_id?: string; technical_reviewed?: boolean };
@@ -143,6 +145,38 @@ function DocumentReview({ path, t, lang, ai }: {path:string;t:T;lang:Lang;ai:boo
   </div>;
 }
 
+function DocumentMetadataForm({doc,t,run,busy,onClose}: {doc:VaultDoc;t:T;run:Command;busy:boolean;onClose:()=>void}) {
+  const [noExpiry,setNoExpiry]=useState(!!doc.expiry_not_applicable);
+  return <div className={flow.attachHelp}>
+    <div>
+      <h3 className="mb-2 font-bold">{t("Modifier les informations","تعديل بيانات الوثيقة")}</h3>
+      <Form submit={busy} submitText={t("Enregistrer les modifications","احفظ التعديلات")} onSubmit={form=>run(async()=>{
+        const values={
+          title:flat(form,"title"),issuer:optional(form,"issuer"),
+          issue_date:optional(form,"issue_date"),expiry_date:noExpiry ? null : optional(form,"expiry_date"),
+          expiry_not_applicable:noExpiry,notes:optional(form,"notes"),
+        };
+        const changes=Object.fromEntries(Object.entries(values).filter(([key,value])=>
+          value!==(key==="expiry_not_applicable" ? !!doc.expiry_not_applicable : doc[key as keyof typeof values]??null)));
+        if (Object.keys(changes).length) await preparation(`/vault/${doc.id}`,"PATCH",{version_id:doc.version_id,...changes});
+        onClose();
+      })}>
+        <Field name="title" label={t("Intitulé","عنوان الوثيقة")} value={doc.title} required/>
+        <Field name="issuer" label={t("Émetteur","الجهة المصدرة")} value={doc.issuer}/>
+        <Field name="issue_date" label={t("Date d’émission","تاريخ الإصدار")} value={doc.issue_date} type="date"/>
+        {!noExpiry&&<Field name="expiry_date" label={t("Date d’expiration","تاريخ انتهاء الصلاحية")} value={doc.expiry_date} type="date"/>}
+        <label className="flex min-h-11 items-center gap-2 text-sm">
+          <input type="checkbox" checked={noExpiry} onChange={event=>setNoExpiry(event.target.checked)}/>
+          {t("Validité sans échéance","صلاحية بلا أجل")}
+        </label>
+        <div className="sm:col-span-2"><Field name="notes" label={t("Notes","ملاحظات")} value={doc.notes} long/></div>
+        <p className={flow.hint+" sm:col-span-2"}>{t("Un changement de date demande de vérifier à nouveau la pièce dans les dossiers qui l’utilisent.","تعديل التاريخ يستلزم مراجعة الوثيقة مجددًا في ملفات العروض التي تستخدمها.")}</p>
+      </Form>
+      <button type="button" className={linkClass+" mt-2"} disabled={busy} onClick={onClose}>{t("Annuler","إلغاء")}</button>
+    </div>
+  </div>;
+}
+
 function VaultView({ data, t, lang, ai, run, busy, requestedType }: { data: Vault; t: T; lang:Lang;ai:boolean;run: Command; busy: boolean; requestedType?: string }) {
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("");
@@ -150,6 +184,7 @@ function VaultView({ data, t, lang, ai, run, busy, requestedType }: { data: Vaul
   const [cards, setCards] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [replacement, setReplacement] = useState<VaultDoc | null>(null);
+  const [editing,setEditing]=useState<VaultDoc|null>(null);
   const [history, setHistory] = useState<{ id: string; version: number; filename: string; scan_status: string }[]>([]);
   const [uploadReview,setUploadReview]=useState<ReviewResult|null>(null);
   const statuses: Record<string, string> = {
@@ -206,17 +241,20 @@ function VaultView({ data, t, lang, ai, run, busy, requestedType }: { data: Vaul
         <button className={linkClass} onClick={()=>setCards(value=>!value)}>{cards?t("Vue liste","عرض قائمة"):t("Vue grille","عرض شبكة")}</button>
       </div>
       {!data.documents.length && <p className="text-sm text-muted">{t("Déposez votre première pièce pour commencer votre coffre.","أودع وثيقتك الأولى لبدء استخدام الخزنة.")}</p>}
-      <ul className={cards ? grid : "space-y-3"}>{data.documents.filter(doc=>(!status||doc.status===status)&&(!type||doc.document_type===type)
-        &&`${doc.title} ${doc.filename}`.toLocaleLowerCase().includes(search.toLocaleLowerCase())).map(doc=>
+      <ul className={cards ? grid : "space-y-3"}>{data.documents.filter(doc=>doc.id===editing?.id ||
+        ((!status||doc.status===status)&&(!type||doc.document_type===type)
+          &&`${doc.title} ${doc.filename}`.toLocaleLowerCase().includes(search.toLocaleLowerCase()))).map(doc=>
         <li key={doc.id} className="min-w-0 space-y-2 rounded-lg border border-line p-3">
           <p className="break-words font-bold" dir="auto">{doc.title}</p>
           <p className="text-sm">{statuses[doc.status] ?? doc.status} {doc.expiry_date && <bdi dir="ltr"> · {doc.expiry_date}</bdi>}</p>
           <div className="flex flex-wrap gap-2">
+            <button type="button" className={linkClass} aria-expanded={editing?.id===doc.id} onClick={()=>setEditing(editing?.id===doc.id?null:doc)}>{t("Modifier les informations","تعديل بيانات الوثيقة")}</button>
             <button className={linkClass} onClick={()=>run(async()=>setHistory(await preparation(`/vault/${doc.id}/versions`)))}>{t("Versions","الإصدارات")}</button>
             <button className={linkClass} onClick={()=>{setReplacement(doc); window.scrollTo({top:0,behavior:"smooth"});}}>{t("Remplacer","استبدال")}</button>
             {doc.scan_status==="clean"&&<button className={linkClass} onClick={()=>run(()=>preparationDownload(`/vault/versions/${doc.version_id}/download`,doc.filename))}>{t("Télécharger","تنزيل")}</button>}
             <button className={linkClass} onClick={()=>{if(window.confirm(t("Supprimer cette pièce et ses versions ?","حذف هذه الوثيقة وإصداراتها؟")))run(()=>preparation(`/vault/${doc.id}`,"DELETE"));}}>{t("Supprimer","حذف")}</button>
           </div>
+          {editing?.id===doc.id&&<DocumentMetadataForm key={editing.version_id} doc={editing} t={t} run={run} busy={busy} onClose={()=>setEditing(null)}/>}
           {doc.scan_status==="clean"&&<DocumentReview path={`/vault/versions/${doc.version_id}/review`} t={t} lang={lang} ai={ai}/>}
         </li>)}</ul>
       {history.length>0&&<ul className="space-y-2" aria-label={t("Versions de la pièce","إصدارات الوثيقة")}>{history.map(version=><li key={version.id}>

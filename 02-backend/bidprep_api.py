@@ -168,6 +168,16 @@ class Upload(Body):
     document_id: UUID | None = None
 
 
+class DocumentMetadata(Body):
+    version_id: UUID
+    title: Text | None = None
+    issuer: Text | None = None
+    issue_date: date | None = None
+    expiry_date: date | None = None
+    expiry_not_applicable: bool = False
+    notes: str | None = Field(default=None, max_length=800)
+
+
 class OpenRoom(Body):
     reference: str = Field(min_length=1, max_length=512)
     lot: int | None = Field(default=None, ge=1, le=999)
@@ -386,6 +396,49 @@ def save_upload(conn, cid, body, filename, media_type, digest, state, content, k
                 bidprep_storage.remove(cid, object_key)
             raise
         return version
+
+
+@router.patch("/vault/{document_id}")
+def edit_document_metadata(document_id: UUID, body: DocumentMetadata, company=Depends(access)):
+    cid = company["id"]
+    changes = body.model_dump(exclude_unset=True, exclude={"version_id"})
+    if not changes or ("title" in changes and changes["title"] is None):
+        raise HTTPException(422, "Renseignez les informations à modifier.")
+    with tenant(cid) as conn:
+        lock_company(conn, cid)
+        current = one(conn, """SELECT d.title, v.id AS version_id, v.issuer, v.issue_date,
+                 v.expiry_date, v.expiry_not_applicable, v.notes
+            FROM bidprep.company_documents d JOIN LATERAL (
+              SELECT * FROM bidprep.document_versions
+              WHERE company_id=d.company_id AND document_id=d.id ORDER BY version DESC LIMIT 1
+            ) v ON true WHERE d.company_id=%s AND d.id=%s AND d.deleted_at IS NULL""", (cid, document_id))
+        if current["version_id"] != body.version_id:
+            raise HTTPException(409, "Une nouvelle version est disponible. Actualisez le coffre puis réessayez.")
+        values = {**current, **changes}
+        issue, expiry, no_expiry = (values[key] for key in ("issue_date", "expiry_date", "expiry_not_applicable"))
+        date_changes = any(values[key] != current[key] for key in ("issue_date", "expiry_date", "expiry_not_applicable"))
+        if date_changes and ((issue and issue > today()) or (expiry and (no_expiry or (issue and expiry < issue)))):
+            raise HTTPException(422, "Dates de la pièce incompatibles.")
+        if any(values[key] != current[key] for key in changes):
+            conn.execute("UPDATE bidprep.company_documents SET title=%s WHERE company_id=%s AND id=%s",
+                         (values["title"], cid, document_id))
+            conn.execute("""UPDATE bidprep.document_versions SET issuer=%s,issue_date=%s,expiry_date=%s,
+                         expiry_not_applicable=%s,notes=%s WHERE company_id=%s AND id=%s""",
+                         (values["issuer"], issue, expiry, no_expiry, values["notes"], cid, body.version_id))
+            if date_changes:
+                refs = (cid, body.version_id)
+                conn.execute("""WITH items AS (
+                      UPDATE bidprep.preparation_items SET confirmation=NULL
+                      WHERE company_id=%s AND document_version_id=%s RETURNING room_id
+                    ), lines AS (
+                      UPDATE bidprep.price_lines SET technical_reviewed=false
+                      WHERE company_id=%s AND technical_version_id=%s RETURNING room_id
+                    )
+                    UPDATE bidprep.preparation_rooms SET readiness='draft',updated_at=now()
+                    WHERE company_id=%s AND id IN (SELECT room_id FROM items UNION SELECT room_id FROM lines)""",
+                             (*refs, *refs, cid))
+            audit(conn, cid, "edit_document_metadata", body.version_id)
+        return {"id": document_id, **values}
 
 
 @router.get("/vault/{document_id}/versions")

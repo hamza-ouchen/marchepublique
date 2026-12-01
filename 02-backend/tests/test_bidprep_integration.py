@@ -81,6 +81,14 @@ def test_isolation_approval_quotes_and_export(monkeypatch, tmp_path):
               "expiry_date":(day+timedelta(days=14)).isoformat(),"filename":"faux.pdf",
               "content_base64":base64.b64encode(b"%PDF-1.4\nSynthetic fixture").decode()}
         doc=check("POST","/vault",json=body).json()
+        metadata_url=f"/vault/{doc['document_id']}"
+        metadata={"version_id":doc["id"],"title":"Note de test renommée"}
+        assert send("PATCH",metadata_url,hb,json=metadata).status_code==404
+        assert send("PATCH",metadata_url,json={**metadata,"expiry_date":(day-timedelta(days=1)).isoformat()}).status_code==422
+        renamed=check("PATCH",metadata_url,json=metadata).json()
+        assert (renamed["title"],renamed["version_id"])==(metadata["title"],doc["id"])
+        assert check("GET",metadata_url+"/versions").json()[0]["id"]==doc["id"]
+        assert len(check("GET",metadata_url+"/versions").json())==1
         review_url=f"/vault/versions/{doc['id']}/review"
         assert send("POST",review_url,hb,json={}).status_code==404
         assert check("POST",review_url,json={}).json()["ai_status"]=="not_requested"
@@ -96,6 +104,7 @@ def test_isolation_approval_quotes_and_export(monkeypatch, tmp_path):
         objects=list(tmp_path.rglob("*.pgp"))
         assert len(objects)==1 and b"%PDF" not in objects[0].read_bytes()
         check("POST","/vault",json={**body,"document_id":doc["document_id"]})
+        assert send("PATCH",metadata_url,json=metadata).status_code==409
         assert send("POST","/vault",hb,json={**body,"document_id":doc["document_id"]}).status_code==404
         lookup = {"reference": reference, "lot": 0}
         assert check("GET", "/rooms", params=lookup).json() is None
