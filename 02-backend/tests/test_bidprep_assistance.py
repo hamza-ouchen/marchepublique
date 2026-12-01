@@ -11,7 +11,7 @@ def test_review_reads_generated_files_and_requires_observed_evidence(monkeypatch
     sections = bidprep_review.read_sections("note.docx", docx(
         ["Brouillon", "# Note de moyens", "Deux techniciens sont affectés au projet."], structured=True))
     assert sections[1]["text"] == "Note de moyens"
-    assert bidprep_review.pdf_sections(pdf("Devis", ["Exemple de ligne"]))[0]["locator"] == "p. 1"
+    assert bidprep_review.read_sections("devis.pdf", pdf("Devis", ["Exemple de ligne"]))[0]["locator"] == "p. 1"
     assert bidprep_review.review(sections, language="fr", use_ai=False, missing=["Moyens techniques"])["missing_fields"] == ["Moyens techniques"]
     monkeypatch.setattr(bidprep_review, "make_llm", lambda: (object(), "test"))
     monkeypatch.setattr(bidprep_review, "call_llm_json", lambda *args: ({"findings": [

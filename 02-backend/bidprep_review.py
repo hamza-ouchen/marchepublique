@@ -1,6 +1,7 @@
 """Read-only checks and evidence-anchored assistance for preparation documents."""
 from io import BytesIO
 import json
+import logging
 from pathlib import Path
 import re
 import subprocess
@@ -8,7 +9,10 @@ import sys
 from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
 
-from app.llm import call_llm_json, make_llm
+if __name__ != "__main__":
+    from app.llm import call_llm_json, make_llm
+
+log = logging.getLogger(__name__)
 
 
 def paragraphs(content):
@@ -34,10 +38,12 @@ def read_sections(filename, content):
     if suffix != ".pdf":
         return []
     try:
-        process = subprocess.run([sys.executable, str(Path(__file__).resolve())], input=content,
-                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15, check=True)
+        process = subprocess.run([sys.executable, "-I", str(Path(__file__).resolve())], input=content,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=25, check=True,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         return json.loads(process.stdout)
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        log.warning("Preparation PDF reader unavailable: %s", type(error).__name__)
         return []
 
 
