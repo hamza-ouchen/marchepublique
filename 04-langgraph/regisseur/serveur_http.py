@@ -9,11 +9,19 @@
 from __future__ import annotations
 
 import os
+import sys
+import time
 from contextlib import asynccontextmanager
 
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from a2a_agent import tracer_appel  # noqa: E402
+from a2a_env import charger_env  # noqa: E402
+
+charger_env()
 
 from client_mcp import ClientMCPRegisseur
 from etat_run import nouvel_etat
@@ -88,7 +96,21 @@ async def orchestrer(requete: RequeteA2A, _=Depends(_auth)):
     if not DATABASE_URL:
         etat["demo"] = True    # pas de base → jamais d'effets de bord réels
 
-    etat_final = await _graph.ainvoke(etat)
+    debut = time.monotonic()
+    try:
+        etat_final = await _graph.ainvoke(etat)
+    except Exception as exc:  # traçage best-effort, erreur renvoyée telle quelle
+        tracer_appel(
+            request_id=request_id or run_id, agent="RÉGISSEUR",
+            competence="orchestrer", debut=debut, statut="error",
+            detail=f"error: {type(exc).__name__}: {exc}",
+        )
+        raise
+    tracer_appel(
+        request_id=request_id or run_id, agent="RÉGISSEUR",
+        competence="orchestrer", debut=debut, statut="ok",
+        detail=f"statut={etat_final.get('statut', '?')}",
+    )
 
     return {
         "jsonrpc": "2.0",

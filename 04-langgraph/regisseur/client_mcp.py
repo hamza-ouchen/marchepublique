@@ -53,7 +53,10 @@ class ClientMCPRegisseur:
         params = StdioServerParameters(
             command="python",
             args=[self.chemin_serveur],
-            env={"DATABASE_URL": self.database_url},
+            # Garder l'environnement Windows (SYSTEMROOT/PATH nécessaires à
+            # psycopg/libpq) et forcer le mode stdio pour le sous-processus.
+            env={**os.environ, "DATABASE_URL": self.database_url,
+                 "MCP_TRANSPORT": "stdio"},
         )
         async with stdio_client(params) as (lire_flux, ecrire_flux):
             async with ClientSession(lire_flux, ecrire_flux) as session:
