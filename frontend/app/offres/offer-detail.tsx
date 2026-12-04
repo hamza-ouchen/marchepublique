@@ -1,13 +1,14 @@
 "use client";
 
+import BrandLoader from "@/app/brand-loader";
+
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api";
-import { formatRegion, sourceHref } from "@/lib/tender-presentation";
+import { decisionAmounts, formatDeadline, formatMoney, formatRegion, sourceHref } from "@/lib/tender-presentation";
 import { getAuth } from "@/app/lib";
-import BrandLoader from "@/app/brand-loader";
 import BidMargin from "@/components/bid-margin";
-import PreparationLink from "@/components/preparation-link";
+import PreparationLink, { preparationHref } from "@/components/preparation-link";
 import DecisionBrief from "@/components/decision-brief";
 import ReviewPlan from "@/components/review-plan";
 import OfferOverview from "@/components/offer-overview";
@@ -17,7 +18,11 @@ import { loginHref } from "@/lib/session-destination";
 import PenaltySummary, { isDelayPenalty } from "@/components/penalty-summary";
 import SourceReference from "@/components/source-reference";
 import OpportunityLots from "@/components/opportunity-lots";
-import type { Lang, OpportunityAction, OpportunityDetail } from "@/lib/types";
+import SubmissionPlan, { hasSubmissionPlan } from "@/components/submission-plan";
+import type { Lang, Opportunity, OpportunityAction, OpportunityDetail } from "@/lib/types";
+import { ActionLink, Card, PageHeader, StateMessage, Button, ConfirmDialog } from "@/components/cap-ui";
+import { preparation } from "@/lib/preparation";
+import TenderEligibility from "@/components/tender-eligibility";
 
 const T: Record<Lang, Record<string, string>> = {
   fr: {
@@ -192,6 +197,30 @@ function ActionCard({ item, reference, lang, expanded = false }: { item: Opportu
 const sectionTitle = "premium-title text-2xl font-semibold text-ink";
 const secondary = "premium-btn premium-btn-secondary w-full";
 
+function PreparationProgress({ offer, lang }: {offer:Opportunity;lang:Lang}) {
+  const [summary,setSummary]=useState<{progress?:{completed:number;total:number};audit:{severity:string;code:string;message:string}[]}|null>();
+  const [unavailable,setUnavailable]=useState(false);
+  const lot=offer.multi_lot?offer.best_lot:0;
+  const ar=lang==="ar";
+  useEffect(()=>{
+    if(lot==null)return;
+    let active=true;
+    const query=new URLSearchParams({reference:offer.id,lot:String(lot)});
+    void preparation<typeof summary>(`/rooms?${query}`).then(value=>{if(active)setSummary(value);})
+      .catch(()=>{if(active)setUnavailable(true);});
+    return()=>{active=false;};
+  },[offer.id,lot]);
+  if(lot==null)return <p className="text-sm text-muted">{ar?"اختر حصة لعرض تقدّم التحضير.":"Sélectionnez un lot pour consulter son avancement."}</p>;
+  if(unavailable)return <p className="text-sm text-muted">{ar?"تعذّر تحميل تقدّم التحضير.":"Avancement de préparation indisponible."}</p>;
+  if(summary===undefined)return <p className="text-sm text-muted" role="status">{ar?"جارٍ تحميل التقدّم…":"Chargement de l’avancement…"}</p>;
+  if(!summary)return <p className="text-sm text-muted">{ar?"لم يبدأ تحضير هذه الصفقة بعد.":"Aucun dossier de préparation ouvert pour cette consultation."}</p>;
+  const pending=summary.audit.filter(issue=>issue.severity==="blocker");
+  return <div className="space-y-2 mb-3">
+    {summary.progress && <p className="text-sm"><strong><bdi>{summary.progress.completed} / {summary.progress.total}</bdi></strong> {ar?"متطلبات إلزامية معالجة":"exigences obligatoires traitées"}</p>}
+    {pending.length>0 && <p className="text-sm text-muted">{pending.length} {ar?"نقاط مانعة قبل المراجعة النهائية":"points bloquants avant la revue finale"}</p>}
+  </div>;
+}
+
 export default function OfferDetail({ reference }: { reference: string }) {
   const [lang, setLang] = useState<Lang>("fr");
   const [detail, setDetail] = useState<OpportunityDetail | null>(null);
@@ -199,11 +228,21 @@ export default function OfferDetail({ reference }: { reference: string }) {
   const [busy, setBusy] = useState<"zip" | "pdf" | null>(null);
   const [downloadError, setDownloadError] = useState<{ kind: "zip" | "pdf"; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(false);
   const [draftNote,setDraftNote] = useState<string | null>(null);
   const [notice,setNotice] = useState("");
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [activeSection,setActiveSection] = useState("decision");
   const [saveError, setSaveError] = useState<"follow" | "note" | null>(null);
 
   const t = (key: string) => T[lang][key] ?? key;
+
+  useEffect(() => {
+    const sync = () => setActiveSection(window.location.hash.slice(1) || "decision");
+    sync();
+    window.addEventListener("hashchange",sync);
+    return () => window.removeEventListener("hashchange",sync);
+  },[reference]);
 
   useEffect(() => {
     const saved: Lang = window.localStorage.getItem("sou9na-lang") === "ar" ? "ar" : "fr";
@@ -216,26 +255,29 @@ export default function OfferDetail({ reference }: { reference: string }) {
       return;
     }
 
-    let request = 0;
+    let controller: AbortController | undefined;
     function refresh() {
-      const id = ++request;
-      api.opportunityDetail(reference).then((result) => {
-        if (id !== request) return;
+      if (controller) return;
+      const request = new AbortController();
+      controller = request;
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(25_000)]);
+      api.opportunityDetail(reference, signal).then((result) => {
+        if (request.signal.aborted) return;
         setDetail(result);
         setError("");
-      }).catch((err: Error) => {
-        if (id !== request) return;
-        setDetail(null);
-        setError(err.message || T[saved].unavailable);
+      }).catch(() => {
+        if (!request.signal.aborted) setError(T[saved].unavailable);
+      }).finally(() => {
+        if (controller === request) controller = undefined;
       });
     }
     refresh();
     window.addEventListener("focus", refresh);
     return () => {
-      request += 1;
+      controller?.abort();
       window.removeEventListener("focus", refresh);
     };
-  }, [reference]);
+  }, [reference, loadAttempt]);
 
   function toggleLang() {
     const next: Lang = lang === "fr" ? "ar" : "fr";
@@ -261,16 +303,18 @@ export default function OfferDetail({ reference }: { reference: string }) {
   const ar = lang === "ar";
   const dossierLabel = ar ? "الملف الكامل" : "Dossier complet";
   const companySession = getAuth()?.role === "entreprise";
-  if (!detail) return <CompanyPage lang={lang} onLanguage={toggleLang} section="offers" label={dossierLabel} company={companySession}>
-    <section className={styles.hero}>
+  if (!detail) return <CompanyPage lang={lang} onLanguage={toggleLang} section="offers" label={dossierLabel} company={companySession} loading={!error}>
+    {!error ? <BrandLoader compact label={t("loading")}/> : <section className={styles.hero}>
       <div>
         <div className={styles.metadata}><bdi dir="ltr">{reference}</bdi></div>
-        <h1>{error ? t("unavailable") : t("loading")}</h1>
-        {error && <p role="alert">{error}</p>}
+        <h1>{dossierLabel}</h1>
+        <p role="alert">{t("unavailable")}</p>
       </div>
-      {error && <Link className={styles.download} href="/offres">{ar ? "العودة إلى العروض" : "Retour aux offres"}</Link>}
-    </section>
-    {!error && <BrandLoader label={t("loading")}/>}
+      <div className={styles.heroActions}>
+        <Button onClick={() => { setError(""); setLoadAttempt(attempt => attempt + 1); }}>{ar ? "إعادة المحاولة" : "Réessayer"}</Button>
+        <Link className={styles.follow} href="/offres">{ar ? "العودة إلى العروض" : "Retour aux offres"}</Link>
+      </div>
+    </section>}
   </CompanyPage>;
 
   const { company, opportunity: o, analysis: a, documents, sections } = detail;
@@ -294,6 +338,8 @@ export default function OfferDetail({ reference }: { reference: string }) {
   const actions = a.actions || [];
   const decisions = actions.filter(item => item.status === "decision" && (!o.multi_lot || item.lot == null || item.lot === o.best_lot));
   const requirements = actions.filter(item => item.status === "document");
+  const { estimate } = decisionAmounts(o);
+  const showSubmission = hasSubmissionPlan(o, actions);
   async function saveDecisionNote() {
     if (draftNote === null || saving) return;
     const note = draftNote.trim();
@@ -309,15 +355,18 @@ export default function OfferDetail({ reference }: { reference: string }) {
     finally { setSaving(false); }
   }
   const tabs = [
-    ["decision", t("tabDecision")],
+    ["decision", ar ? "نظرة عامة" : "Vue d’ensemble"],
+    ...(companySession ? [["eligibilite", ar ? "الأهلية" : "Éligibilité"]] : []),
+    ...(showSubmission ? [["depot", ar ? "خطوات الإيداع" : "Plan de dépôt"]] : []),
     ["analyse", t("tabAnalysis")],
     ...(o.multi_lot ? [["lots", t("tabLots")]] : []),
     ["exigences", t("tabRequirements")],
     ["documents", t("tabDocuments")],
   ];
+  const visibleSection = tabs.some(([key]) => key === activeSection) ? activeSection : "decision";
 
   return (
-    <CompanyPage lang={lang} onLanguage={toggleLang} section="offers" label={dossierLabel} company={companySession} companyId={company.company_id}>
+    <CompanyPage lang={lang} onLanguage={toggleLang} section="offers" label={dossierLabel} company={companySession} companyId={company.company_id} companyName={company.nom}>
         <header className={styles.hero}>
           <div>
             <div className={styles.metadata}>
@@ -325,35 +374,57 @@ export default function OfferDetail({ reference }: { reference: string }) {
               <bdi dir="ltr">{o.source_ref}</bdi>
               {o.city && <bdi>{formatRegion(o.city)}</bdi>}
             </div>
-            <h1 dir="auto">{o.card_title || o.title[lang]}</h1>
-            <p><bdi>{o.buyer[lang] || o.buyer.fr}</bdi></p>
+            <PageHeader embedded title={<bdi>{o.card_title || o.title[lang]}</bdi>}>
+              <p><bdi>{o.buyer[lang] || o.buyer.fr}</bdi></p>
+            </PageHeader>
           </div>
           <div className={styles.heroActions}>
             {companySession && <PreparationLink lang={lang} offer={o} className={styles.download}/>}
-            <button type="button" className={styles.follow} disabled={!!busy} onClick={() => void download("zip")}>
+            <Button disabled={!!busy} onClick={() => void download("zip")}>
               {busy === "zip" ? t("retrieving") : t("zipButton")}
-            </button>
-            <button type="button" className={styles.follow} disabled={saving} aria-pressed={o.saved} onClick={() => void toggleSaved()}>
+            </Button>
+            <button type="button" className={styles.follow} disabled={saving} aria-pressed={o.saved} onClick={() => {
+              if (o.saved) setConfirmRemove(true);
+              else void toggleSaved();
+            }}>
               {o.saved ? t("saved") : t("save")}
             </button>
           </div>
           {downloadError?.kind === "zip" && <p role="alert" className={styles.heroFeedback}>{downloadError.text}</p>}
           {saveError === "follow" && <p role="alert" className={styles.heroFeedback}>{t("saveFail")}</p>}
           {busy === "zip" && <p role="status" className={styles.heroFeedback}>{t("zipWait")}</p>}
+          <dl className={styles.facts}>
+            <div><dt>{ar ? "أجل الإيداع" : "Clôture du dépôt"}</dt><dd><bdi>{formatDeadline(o.deadline, o.deadline_time, lang)}</bdi></dd></div>
+            <div><dt>{ar ? "التقدير المنشور" : "Estimation publiée"}{o.multi_lot && o.best_lot != null ? ` · ${ar ? "الحصة" : "Lot"} ${o.best_lot}` : ""}</dt>
+              <dd><bdi>{estimate == null ? (ar ? "غير محدد" : "Non établie") : formatMoney(estimate, lang)}</bdi></dd></div>
+            {o.multi_lot && !!o.lots?.length && <div><dt>{ar ? "الحصص" : "Lots identifiés"}</dt><dd><a href="#lots">{o.lots.length}</a></dd></div>}
+          </dl>
         </header>
 
         <nav aria-label={ar ? "أقسام الملف" : "Sections du dossier"} className={styles.toc}>
-          {tabs.map(([id, label]) => <a key={id} href={"#" + id}>{label}</a>)}
+          {tabs.map(([id, label]) => <a key={id} href={"#" + id} aria-current={visibleSection===id?"location":undefined} onClick={event=>{
+            event.preventDefault();
+            window.history.pushState(null,"","#"+id);
+            setActiveSection(id);
+          }}>{label}</a>)}
         </nav>
 
-        <section id="decision" className="mb-6 scroll-mt-24 space-y-4">
+        <div hidden={visibleSection!=="decision"}>
+        <section id="decision" className="space-y-4">
           <div className={styles.analysisSections}>
             <DecisionBrief offer={o} lang={lang} analysis={a} overview/>
-            <section id="analyse" className="min-w-0 scroll-mt-6" aria-label={t("tabAnalysis")}>
-              <ReviewPlan detail={detail} lang={lang} overview/>
-            </section>
           </div>
           <OfferOverview offer={o} actions={actions} lang={lang}/>
+          {companySession && <Card title={ar?"مساحة إعداد العرض":"Espace de préparation"}>
+            <PreparationProgress offer={o} lang={lang}/>
+            <nav aria-label={ar?"أقسام إعداد العرض":"Sections de préparation"} className="flex flex-wrap gap-2">
+              {([
+                ["overview","Avancement","التقدّم"],["papers","Pièces administratives","الوثائق الإدارية"],
+                ["technical","Proposition technique","العرض التقني"],["price","Proposition financière","العرض المالي"],
+                ["review","Contrôle final","المراجعة النهائية"],["submission","Suivi du dépôt","تتبّع الإيداع"],
+              ] as const).map(([key,fr,arabic])=><ActionLink key={key} href={preparationHref(o,key)} tone={key==="overview"?"primary":"secondary"}>{ar?arabic:fr}</ActionLink>)}
+            </nav>
+          </Card>}
           {o.official_title && o.card_title && o.official_title !== o.card_title && <details className={styles.officialTitle}>
             <summary>{ar ? "عنوان الإعلان الرسمي" : "Intitulé de l’avis officiel"}</summary>
             <p dir="auto">{o.official_title}</p>
@@ -364,20 +435,31 @@ export default function OfferDetail({ reference }: { reference: string }) {
             document.getElementById("decision-note")?.focus();
           }}/>
           {a.score_note && <p className="text-sm text-muted">{a.score_note}</p>}
+        </section>
+        </div>
+        <div hidden={visibleSection!=="analyse"}>
+          <section id="analyse" className="min-w-0 space-y-4" aria-label={t("tabAnalysis")}>
+            <ReviewPlan detail={detail} lang={lang} overview/>
           {decisions.length > 0 && (
             <div className="grid gap-3 xl:grid-cols-2">
               {decisions.map((item, index) => <ActionCard reference={o.id} key={index} item={item} lang={lang} />)}
             </div>
           )}
-        </section>
+          </section>
+        </div>
 
-        <div className="grid items-start gap-7 lg:grid-cols-[minmax(0,1fr)_300px]">
-          <div className="min-w-0 space-y-8 lg:col-start-1 lg:row-start-1">
+        {companySession && <div hidden={visibleSection!=="eligibilite"}><TenderEligibility offer={o} lang={lang}/></div>}
+        {showSubmission && <div hidden={visibleSection!=="depot"}>
+          <SubmissionPlan key={o.id} offer={o} actions={actions} lang={lang}/>
+          {companySession&&<div className="mt-3"><ActionLink href={preparationHref(o,"submission")}>{ar?"تتبّع الإيداع":"Ouvrir le suivi du dépôt"}</ActionLink></div>}
+        </div>}
+
+        <div>
             {o.multi_lot && (
-              <section id="lots" className="scroll-mt-24"><OpportunityLots reference={o.id} lots={o.lots ?? []} lang={lang} /></section>
+              <div hidden={visibleSection!=="lots"}><section id="lots"><OpportunityLots reference={o.id} lots={o.lots ?? []} lang={lang} /></section></div>
             )}
 
-            <section id="exigences" className="scroll-mt-24 space-y-3">
+            <div hidden={visibleSection!=="exigences"}><section id="exigences" className="space-y-3">
               <h2 className={sectionTitle}>{t("requirementsTitle")}</h2>
               {requirements.length > 0 ? (
                 <div className="premium-surface-flat divide-y divide-line/80">
@@ -392,9 +474,9 @@ export default function OfferDetail({ reference }: { reference: string }) {
                   ))}
                 </div>
               ) : (
-                <p className="premium-surface-flat p-4 text-sm text-muted">{t("requirementsEmpty")}</p>
+                <StateMessage title={t("requirementsEmpty")}/>
               )}
-            </section>
+            </section></div>
 
               {!!a.evidence?.length && (
                 <details className="premium-surface-flat">
@@ -414,7 +496,7 @@ export default function OfferDetail({ reference }: { reference: string }) {
                 </details>
               )}
 
-            <section id="documents" className="scroll-mt-24 space-y-4">
+            <div hidden={visibleSection!=="documents"}><section id="documents" className="space-y-4">
               <h2 className={sectionTitle}>{t("docsTitle")}</h2>
               {documents.length > 0 ? (
                 <ul className="premium-surface-flat divide-y divide-line/80">
@@ -429,7 +511,7 @@ export default function OfferDetail({ reference }: { reference: string }) {
                   ))}
                 </ul>
               ) : (
-                <p className="text-sm text-muted">{t("docsEmpty")}</p>
+                <StateMessage title={t("docsEmpty")}/>
               )}
               {sections.length > 0 && (
                 <details className="premium-surface-flat">
@@ -445,10 +527,9 @@ export default function OfferDetail({ reference }: { reference: string }) {
                   </ul>
                 </details>
               )}
-            </section>
-          </div>
+            </section></div>
 
-          <aside aria-label={t("actionsTitle")} className="space-y-4 lg:row-start-1 lg:sticky lg:top-24 lg:col-start-2">
+          <aside hidden={visibleSection!=="decision"} aria-label={t("actionsTitle")} className="space-y-4 mt-4">
             <section className="premium-surface p-5">
               <h2 className="premium-title text-xl font-semibold">{lang==="ar"?"متابعة القرار":"Suivi de la décision"}</h2>
               <label htmlFor="decision-note" className="mt-4 block text-sm font-semibold">{lang==="ar"?"ملاحظة الفريق":"Note de l’équipe"}</label>
@@ -476,6 +557,9 @@ export default function OfferDetail({ reference }: { reference: string }) {
             </section>
           </aside>
         </div>
+        {confirmRemove && <ConfirmDialog title={ar ? "إزالة هذه الفرصة من ملفاتي؟" : "Retirer cette opportunité de Mes dossiers ?"}
+          confirm={ar ? "إزالة" : "Retirer"} cancel={ar ? "إلغاء" : "Annuler"}
+          onClose={() => setConfirmRemove(false)} onConfirm={() => { setConfirmRemove(false); void toggleSaved(); }}/>}
     </CompanyPage>
   );
 }

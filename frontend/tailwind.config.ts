@@ -8,29 +8,34 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
-        ink: "#182a23",
-        paper: "#f5f7f4",
-        white: "#ffffff",
-        greenbrand: "#175a42",
-        greenbg: "#e8f3ec",
-        amberbrand: "#9a6414",
-        amberbg: "#f8eed8",
-        redbrand: "#a9362d",
-        redbg: "#f7e7e4",
-        terra: "#c2603a",
-        muted: "#586a62",
-        line: "#dce5de",
-        surface: "#ffffff",
-        "surface-muted": "#f4f7f3",
-        "ink-soft": "#3c574a",
+        // Wired to the CSS custom properties in app/globals.css instead of fixed
+        // hex, so every Tailwind utility below (bg-ink, text-greenbrand, etc.)
+        // follows the dark/light toggle (html[data-theme]) instead of always
+        // rendering the light-mode palette. The *-rgb variables exist specifically
+        // so opacity modifiers (bg-paper/50, border-line/80...) keep working.
+        ink: "rgb(var(--ink-rgb) / <alpha-value>)",
+        paper: "rgb(var(--paper-rgb) / <alpha-value>)",
+        white: "rgb(var(--white-rgb) / <alpha-value>)",
+        greenbrand: "rgb(var(--greenbrand-rgb) / <alpha-value>)",
+        greenbg: "var(--greenbg)",
+        amberbrand: "rgb(var(--amberbrand-rgb) / <alpha-value>)",
+        amberbg: "var(--amberbg)",
+        redbrand: "rgb(var(--redbrand-rgb) / <alpha-value>)",
+        redbg: "var(--redbg)",
+        terra: "rgb(var(--terra-rgb) / <alpha-value>)",
+        muted: "var(--muted)",
+        line: "rgb(var(--line-rgb) / <alpha-value>)",
+        surface: "rgb(var(--surface-rgb) / <alpha-value>)",
+        "surface-muted": "var(--surface-muted)",
+        "ink-soft": "var(--ink-soft)",
         // Alias historiques conservés
-        emerald: "#175a42",
-        emeraldbg: "#e8f3ec",
-        gold: "#9a6414",
-        goldbg: "#f8eed8",
-        crimson: "#a9362d",
-        crimsonbg: "#f7e7e4",
-        slate: "#586a62",
+        emerald: "rgb(var(--greenbrand-rgb) / <alpha-value>)",
+        emeraldbg: "var(--greenbg)",
+        gold: "rgb(var(--amberbrand-rgb) / <alpha-value>)",
+        goldbg: "var(--amberbg)",
+        crimson: "rgb(var(--redbrand-rgb) / <alpha-value>)",
+        crimsonbg: "var(--redbg)",
+        slate: "var(--muted)",
         night: "#0a1722",
       },
       fontFamily: {

@@ -1,5 +1,7 @@
 "use client";
 
+import { BrandMark } from "@/components/capmarches-brand";
+
 // Console d'administration — port du mockup admin (Finances & Abonnés,
 // Observabilité Agents & IA, Requêtes & Erreurs Pipeline) sur l'API réelle.
 // Bilingue FR/AR avec bascule RTL.
@@ -70,6 +72,8 @@ type Trace = {
   request: RequestRow;
   steps: Array<{ agent: string; duration_s: number | null; detail: string | null; created_at: string }>;
 };
+
+type PipelineStatus = { queued: number; running: number; succeeded: number; failed: number };
 
 type AdminConfig = {
   portal_enabled: boolean;
@@ -228,7 +232,7 @@ const T: Record<"fr" | "ar", Record<string, string>> = {
     lastRun: "Dernier run pipeline",
     logout: "Déconnexion",
     loading: "Initialisation de la console d'administration…",
-    footer: "© 2026 Sou9na — Console d'administration · Intelligence des marchés publics",
+    footer: "© 2026 CapMarchés — Console d'administration · Intelligence des marchés publics",
   },
   ar: {
     subtitle: "الإشراف المالي والمشتركون وقياس وكلاء الذكاء الاصطناعي",
@@ -334,7 +338,7 @@ const T: Record<"fr" | "ar", Record<string, string>> = {
     lastRun: "آخر تشغيل للمسار",
     logout: "تسجيل الخروج",
     loading: "جارٍ تهيئة لوحة الإدارة…",
-    footer: "© 2026 Sou9na — لوحة الإدارة · ذكاء طلبات العروض العمومية",
+    footer: "© 2026 CapMarchés — لوحة الإدارة · ذكاء طلبات العروض العمومية",
   },
 };
 
@@ -357,6 +361,7 @@ export default function AdminPage() {
   const [err, setErr] = useState("");
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
+  const [pipeline, setPipeline] = useState<{ id: string; status?: PipelineStatus } | null>(null);
   const [toast, setToast] = useState("");
 
   type SourceRow = {
@@ -399,6 +404,30 @@ export default function AdminPage() {
       finally { setLoaded(true); }
     })();
   }, []);
+
+  const pipelineId = pipeline?.id;
+  useEffect(() => {
+    if (!pipelineId) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function refreshPipeline() {
+      try {
+        const status = await api<PipelineStatus>(`/run/${pipelineId}`);
+        if (stopped) return;
+        setPipeline({ id: pipelineId!, status });
+        if (!status.queued && !status.running) {
+          await loadAll();
+          return;
+        }
+      } catch (exc) {
+        if (stopped) return;
+        setErr((exc as Error).message);
+      }
+      if (!stopped) timer = setTimeout(refreshPipeline, 5000);
+    }
+    void refreshPipeline();
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [pipelineId]);
 
   async function loadAll() {
     const [s, c, o, cfg, mon, srcs] = await Promise.all([
@@ -485,10 +514,14 @@ export default function AdminPage() {
   async function runPipeline() {
     setMsg(""); setErr(""); setBusy(true);
     try {
-      const r = await api<{ status: string; ingested: number; matches: number; digests: number }>(
+      const r = await api<{ status: string; batch_id: string; count: number }>(
         "/run", { method: "POST", body: JSON.stringify({}) },
       );
-      setMsg(`Pipeline ${r.status} : ${r.ingested} opportunités, ${r.matches} matchs, ${r.digests} synthèses.`);
+      const action = r.status === "already_queued" ? "Déjà en file" : "Mis en file";
+      setPipeline({ id: r.batch_id });
+      setMsg(lang === "ar"
+        ? `المعالجة في الطابور لـ ${r.count} شركة، بدون تقارير. المعرّف ${r.batch_id}`
+        : `${action} pour ${r.count} entreprise(s), sans rapport. ID ${r.batch_id}`);
       await loadAll();
     } catch (exc) { setErr((exc as Error).message); }
     finally { setBusy(false); }
@@ -554,33 +587,33 @@ export default function AdminPage() {
   const maxAvg = Math.max(0.001, ...(summary?.agents || []).map((a) => Number(a.avg_s) || 0));
 
   const headerEl = (
-    <header className="sticky top-0 z-40 bg-[#f5f0e6ed] backdrop-blur-md border-b border-[#dcd6cb] px-4 lg:px-8 py-3">
-      <div className="max-w-[1400px] mx-auto flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-lg bg-ink text-white flex items-center justify-center font-bold font-display text-lg">SK</div>
+    <header className="sm:sticky top-0 z-40 bg-white border-b border-line px-4 lg:px-8 py-3">
+      <div className="max-w-[1400px] mx-auto flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <BrandMark/>
           <div>
-            <h1 className="font-display font-bold text-base text-ink leading-none">Sou9na Administration &amp; Observabilité</h1>
+            <h1 className="font-display font-bold text-base text-ink leading-none">CapMarchés Administration &amp; Observabilité</h1>
             <div className="text-[11px] text-muted mt-0.5">{t("subtitle")}</div>
           </div>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <a href="/admin/attente"
              className="border border-line bg-white hover:bg-paper px-3 py-1.5 rounded-md text-xs font-semibold text-ink transition-all flex items-center gap-1.5">
-            📋 Liste d&apos;attente
+            Liste d&apos;attente
           </a>
           <a href="/admin/tenders"
              className="border border-line bg-white hover:bg-paper px-3 py-1.5 rounded-md text-xs font-semibold text-ink transition-all flex items-center gap-1.5">
-            📦 Appels d&apos;offres
+            Appels d&apos;offres
           </a>
-          <button onClick={runPipeline} disabled={busy}
+          <button onClick={runPipeline} disabled={busy || !!(pipeline?.status?.queued || pipeline?.status?.running)}
                   className="bg-greenbrand hover:bg-[#18553f] text-white px-3 py-1.5 rounded-md text-xs font-bold transition-all disabled:opacity-60">
             {busy ? t("running") : t("runPipeline")}
           </button>
           <button onClick={toggleLang} type="button"
                   className="border border-line bg-white hover:bg-paper px-3 py-1.5 rounded-md text-xs font-semibold text-ink transition-all">
-            🌐 <span>{lang === "fr" ? "العربية" : "Français"}</span>
+            <span>{lang === "fr" ? "العربية" : "Français"}</span>
           </button>
-          <div className="flex items-center gap-2 pl-3 border-l border-line">
+          <div className="flex items-center gap-2 ps-3 border-s border-line">
             <div className="w-7 h-7 rounded-full bg-terra text-white flex items-center justify-center font-bold text-xs">AD</div>
             <button onClick={() => { clearAuth(); window.location.href = "/login"; }}
                     className="text-[11px] font-semibold text-muted hover:text-redbrand">
@@ -631,7 +664,7 @@ export default function AdminPage() {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 bg-white border border-line rounded-lg p-5 shadow-sm space-y-4">
+        <div className="min-w-0 lg:col-span-2 bg-white border border-line rounded-lg p-5 shadow-sm space-y-4">
           <div className="flex items-center justify-between">
             <h3 className="font-display font-bold text-base text-ink">{t("subHeader")}</h3>
             <span className="text-xs text-muted">{t("liveUpdate")}</span>
@@ -1025,6 +1058,7 @@ export default function AdminPage() {
                 <div>
                   <span className="text-[10px] uppercase font-bold tracking-wider text-terra">{t("drawerTelemetry")}</span>
                   <h2 className="font-display font-bold text-xl text-ink leading-tight mt-1">Trace {trace.request.id.slice(0, 8)}</h2>
+                  <code className="block break-all text-xs text-muted mt-1">{trace.request.id}</code>
                   <p className="text-xs text-muted mt-1">
                     {trace.request.route} · {trace.request.outcome} · {fmtMs(trace.request.latency_ms)}
                   </p>
@@ -1179,6 +1213,11 @@ export default function AdminPage() {
       {tabsEl}
       <main className="max-w-[1400px] w-full mx-auto p-4 lg:p-8 space-y-6 flex-1">
         {msg && <div className="message message-ok">{msg}</div>}
+        {pipeline?.status && <p role="status" className="text-sm">
+          {lang === "ar"
+            ? `في الطابور ${pipeline.status.queued} · قيد التنفيذ ${pipeline.status.running} · نجح ${pipeline.status.succeeded} · فشل ${pipeline.status.failed}`
+            : `En file ${pipeline.status.queued} · En cours ${pipeline.status.running} · Réussis ${pipeline.status.succeeded} · Échecs ${pipeline.status.failed}`}
+        </p>}
         {err && <div className="message message-err">{err}</div>}
         {tab === "finances" && financesEl}
         {tab === "agents" && agentsEl}

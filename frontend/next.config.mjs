@@ -20,14 +20,15 @@ const SANS_PREFIXE = [
 ];
 
 const nextConfig = {
-  // Font stylesheets are linked by the layout and loaded by the browser.
-  optimizeFonts: false,
   experimental: { proxyTimeout: 240_000 },
   async rewrites() {
     return {
       // La landing premium (design éditorial) est servie à la racine.
       beforeFiles: [
         { source: "/", destination: "/landing.html" },
+        { source: "/offres.html", destination: "/landing.html" },
+        { source: "/api/run", destination: `${API_ORIGIN}/run` },
+        { source: "/api/run/:batchId", destination: `${API_ORIGIN}/run/:batchId` },
         ...SANS_PREFIXE.map((segment) => ({
           source: `/api/${segment}/:path*`,
           destination: `${API_ORIGIN}/${segment}/:path*`,
